@@ -451,7 +451,7 @@ fn main() {
              smartplay-engine enrich SERVER USER [--limit N] [--data DIR]   (the key is in SMARTPLAY_LASTFM_KEY)\n       \
              smartplay-engine import-lastfm SERVER USER --lastfm-user NAME [--pages N] [--data DIR]\n       \
              smartplay-engine moods [--data DIR]   (the moods in use, as JSON; put your own in DIR/moods.json)\n       \
-             smartplay-engine eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--new-boost X] [--new-days N] [--data DIR]\n       \
+             smartplay-engine eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--new-boost X] [--new-days N] [--variety X] [--data DIR]\n       \
              smartplay-engine import SERVER USER FILE [--source NAME] [--data DIR] | purge SERVER USER [--data DIR]"
         ),
     }
@@ -643,7 +643,7 @@ fn eval_command(store: Store, args: &[String]) {
     let words = positional(args);
     let [server, user] = words.as_slice() else {
         return eprintln!(
-            "usage: eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--new-boost X] [--new-days N]"
+            "usage: eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--new-boost X] [--new-days N] [--variety X]"
         );
     };
     // What the engine uses (tuning.json), then what the options try instead.
@@ -659,6 +659,7 @@ fn eval_command(store: Store, args: &[String]) {
             new_boost: share("--new-boost", base.new_boost),
             new_days: number("--new-days", i64::from(base.new_days)).clamp(1, i64::from(u32::MAX))
                 as u32,
+            variety: share("--variety", base.variety),
         }
     };
     if let Err(e) = tuning.check() {
@@ -1276,6 +1277,11 @@ mod tests {
         call(store, "/play", body, Some("tok")).0
     }
 
+    /// No daily draw for this engine: the best songs, best first, so that a test can say which come first.
+    fn steady(store: &Store) {
+        fs::write(store.setting_path("tuning.json"), r#"{"variety": 0}"#).unwrap();
+    }
+
     fn mix_songs(answer: ComputeResponse) -> Vec<Vec<String>> {
         let ComputeResponse::Playlist { mixes, .. } = answer else {
             panic!("the library is there");
@@ -1286,6 +1292,7 @@ mod tests {
     #[test]
     fn plays_the_engine_was_told_about_seed_the_mixes() {
         let store = paired("plays");
+        steady(&store);
         upload(
             &store,
             "1@x",
@@ -1306,6 +1313,7 @@ mod tests {
     #[test]
     fn plays_come_before_the_recent_albums_the_server_lists() {
         let store = paired("order");
+        steady(&store);
         upload(
             &store,
             "1@x",

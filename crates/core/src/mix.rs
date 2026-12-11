@@ -48,6 +48,9 @@ pub struct Tuning {
     pub new_boost: f64,
     /// How many days a song counts as new.
     pub new_days: u32,
+    /// How far each day's list may stray from the best songs (see `pick`): 0 gives the same list every day, the best songs
+    /// first; 1 draws each song with a chance that follows its score; more than 1 gives the less likely songs more chances.
+    pub variety: f64,
 }
 
 impl Default for Tuning {
@@ -61,6 +64,7 @@ impl Default for Tuning {
             max_mixes: 3,
             new_boost: 1.0,
             new_days: 90,
+            variety: 1.0,
         }
     }
 }
@@ -90,6 +94,7 @@ impl Tuning {
             ("min_fit", self.min_fit),
             ("min_content", self.min_content),
             ("new_boost", self.new_boost),
+            ("variety", self.variety),
         ] {
             if !v.is_finite() || v < 0.0 {
                 return Err(format!("{name} must be 0 or more, not {v}"));
@@ -332,6 +337,7 @@ pub fn recent_artist_mixes(
                                 together: heard,
                                 close: named,
                                 new,
+                                artist: None, // set when picked
                             },
                             artist: *a,
                             song: song_key(song),
@@ -341,8 +347,12 @@ pub fn recent_artist_mixes(
                 }
             }
         }
-        let (base, base_within_cap) = pick(base, size, cap);
-        let (similar, similar_within_cap) = pick(similar, size, cap);
+        let draw = Draw {
+            day,
+            variety: tuning.variety,
+        };
+        let (base, base_within_cap) = pick(base, size, cap, draw);
+        let (similar, similar_within_cap) = pick(similar, size, cap, draw);
 
         // First fill the mix with what stays within the share of an artist; lift the share only if that leaves it short.
         let list = {
@@ -396,6 +406,24 @@ pub struct Chosen {
     /// How much being added to the library lately lifted it (see [`newness`]): its score was multiplied by one plus this.
     /// 0 for a song that is not new.
     pub new: f64,
+    /// Who the song is by, as the library's artists are told apart: what keeps two songs of one artist apart in the list.
+    pub(crate) artist: Option<usize>,
+}
+
+/// The list with each song that follows one of the same artist swapped for the next song of another, when there is one
+/// left: two songs of one artist are never next to each other while another artist can stand between them. A song whose
+/// artist is unknown counts as another artist. The rest keep their order.
+pub(crate) fn apart(mut list: Vec<Chosen>) -> Vec<Chosen> {
+    let same = |a: &Chosen, b: &Chosen| a.artist.is_some() && a.artist == b.artist;
+    for i in 1..list.len() {
+        if same(&list[i - 1], &list[i]) {
+            if let Some(j) = (i + 1..list.len()).find(|&j| !same(&list[i - 1], &list[j])) {
+                let moved = list.remove(j);
+                list.insert(i, moved);
+            }
+        }
+    }
+    list
 }
 
 /// The name of the playlist of a mix of artists: the artists it is built on, the first two of them by how lately they were
@@ -435,17 +463,17 @@ fn mix_title(library: &[Song], mix: &[Chosen]) -> String {
 
 /// The mix of up to `size` songs from the base and the similar songs, `base_share` of them from the base: whichever part
 /// cannot give its share, the other fills the gap. The new songs are then spread through the whole mix, which may put a
-/// base song where a similar one was due: the shares stay, only the weave moves.
+/// base song where a similar one was due (the shares stay, only the weave moves), and the songs of one artist kept apart.
 fn fill(base: &[Chosen], similar: &[Chosen], size: usize, base_share: f64) -> Vec<Chosen> {
     let want_base = (size as f64 * base_share).ceil() as usize;
     let mut take_base = base.len().min(want_base);
     let take_similar = similar.len().min(size - take_base);
     take_base = base.len().min(size - take_similar);
-    spread(&interleave(
+    apart(spread(&interleave(
         &base[..take_base],
         &similar[..take_similar],
         base_share,
-    ))
+    )))
 }
 
 /// Whether the library holds songs of an artist, by any of the ways it spells the artist (folded): the test
@@ -763,6 +791,7 @@ fn align(
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Candidate {
     pub(crate) chosen: Chosen,
     pub(crate) artist: Option<usize>,
@@ -781,15 +810,43 @@ pub(crate) fn song_key(song: &Song) -> String {
     format!("{}\u{1}{}", fold(&song.artist), work_title(&song.title))
 }
 
-/// Up to `limit` ids, best first, and how many of them (the first ones) keep every artist within `cap` songs. Each pick
-/// lowers the next song of the same artist (its score is divided by one plus the songs already picked from that artist),
-/// so the list mixes artists instead of playing one out, and lowers the versions of the same song much more, so that a
-/// demo, a live take and a remix of one song do not fill it. Only when no song is left within the cap do the artists
-/// that have more songs to give carry on, past it.
+/// How the songs of a day are drawn: the day seeds the draw, so a list is the same all day and another the next, and
+/// `variety` (see [`Tuning::variety`]) says how far the draw may stray from the best songs. A variety of 0 always takes the
+/// best.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Draw {
+    pub(crate) day: i64,
+    pub(crate) variety: f64,
+}
+
+/// A number in (0, 1) that depends only on the day and the song: the luck of the song that day. FNV-1a over the bytes, then
+/// the finish of SplitMix64 to spread the bits; nothing that changes between builds or platforms.
+fn luck(day: i64, id: &str) -> f64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in day.to_le_bytes().iter().chain(id.as_bytes()) {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    ((h >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+}
+
+/// Up to `limit` ids, in the order drawn, and how many of them (the first ones) keep every artist within `cap` songs.
+///
+/// Songs are drawn one at a time, each with a chance that grows with its weight (weighted sampling without replacement,
+/// Efraimidis and Spirakis: the song with the highest `luck^(1 / weight)` is drawn), so a likely song is drawn most days
+/// and an unlikely one now and then. With a variety of 0 the best is always drawn. Each pick lowers the weight of the next
+/// song of the same artist (its score is divided by one plus the songs already picked from that artist), so the list mixes
+/// artists instead of playing one out, and lowers the versions of the same song much more, so that a demo, a live take and
+/// a remix of one song do not fill it. Only when no song is left within the cap do the artists that have more songs to
+/// give carry on, past it.
 pub(crate) fn pick(
     mut candidates: Vec<Candidate>,
     limit: usize,
     cap: usize,
+    draw: Draw,
 ) -> (Vec<Chosen>, usize) {
     let mut picked_from: BTreeMap<usize, usize> = BTreeMap::new();
     let mut picked_versions: BTreeMap<String, usize> = BTreeMap::new();
@@ -805,11 +862,19 @@ pub(crate) fn pick(
                 let versions = picked_versions.get(&c.song).copied().unwrap_or(0);
                 c.score / (1 + taken(c)) as f64 / (1.0 + VARIANT_PENALTY * versions as f64)
             };
+            // The log of luck^(1 / weight); a higher variety flattens the weights, so that luck counts for more.
+            let key = |c: &Candidate| {
+                if draw.variety > 0.0 {
+                    luck(draw.day, &c.chosen.id).ln() / weight(c).powf(1.0 / draw.variety)
+                } else {
+                    weight(c)
+                }
+            };
             (0..candidates.len())
                 .filter(|&i| within_cap.is_some() || taken(&candidates[i]) < cap)
                 .max_by(|&x, &y| {
-                    weight(&candidates[x])
-                        .total_cmp(&weight(&candidates[y]))
+                    key(&candidates[x])
+                        .total_cmp(&key(&candidates[y]))
                         .then_with(|| candidates[y].chosen.id.cmp(&candidates[x].chosen.id))
                 })
         };
@@ -817,10 +882,11 @@ pub(crate) fn pick(
             within_cap = Some(list.len());
             continue;
         };
-        let chosen = candidates.swap_remove(best);
+        let mut chosen = candidates.swap_remove(best);
         if let Some(a) = chosen.artist {
             *picked_from.entry(a).or_default() += 1;
         }
+        chosen.chosen.artist = chosen.artist;
         *picked_versions.entry(chosen.song.clone()).or_default() += 1;
         list.push(chosen.chosen);
     }
@@ -870,6 +936,137 @@ mod tests {
     /// The day the tests make mixes for: 2026-12-01.
     const TODAY: i64 = 20_788;
 
+    /// The default tuning with no daily draw: the best songs, the same every day, which is what most tests look at.
+    fn steady() -> Tuning {
+        Tuning {
+            variety: 0.0,
+            ..Tuning::default()
+        }
+    }
+
+    /// The tuning of the tests of the draw: the default, with a floor low enough to let the Far songs of
+    /// `many_to_draw_from` in, and `variety`.
+    fn drawing(variety: f64) -> Tuning {
+        Tuning {
+            min_fit: 0.3,
+            min_content: 0.3,
+            variety,
+            ..Tuning::default()
+        }
+    }
+
+    /// The ids of the mix of `recent` made on `day`, drawn as by default.
+    fn mix_on(library: &[Song], recent: &[&str], day: i64) -> Vec<String> {
+        let context = Context {
+            played: &[],
+            decisions: &Decisions::default(),
+            enrichment: &Enrichment::default(),
+            day,
+        };
+        recent_artist_mixes(library, &names(recent), &context, 20, &drawing(1.0))
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// Band A with 60 songs, and 60 similar songs: 40 by Close (the same tags, a fit of 1), 20 by Far (one tag more, a fit
+    /// of about 0.47).
+    fn many_to_draw_from() -> Vec<Song> {
+        let mut library = vec![];
+        for i in 0..60 {
+            library.push(song(&format!("a{i:02}"), "Band A", &["Rock", "Indie"], &[]));
+        }
+        for i in 0..40 {
+            library.push(song(
+                &format!("c{i:02}"),
+                &format!("Close {i}"),
+                &["Rock", "Indie"],
+                &[],
+            ));
+        }
+        for i in 0..20 {
+            library.push(song(
+                &format!("f{i:02}"),
+                &format!("Far {i}"),
+                &["Rock", "Indie", "Pop"],
+                &[],
+            ));
+        }
+        library
+    }
+
+    #[test]
+    fn a_mix_is_the_same_all_day_and_another_the_next() {
+        let library = many_to_draw_from();
+        assert_eq!(
+            mix_on(&library, &["Band A"], TODAY),
+            mix_on(&library, &["Band A"], TODAY)
+        );
+        let (today, tomorrow) = (
+            mix_on(&library, &["Band A"], TODAY),
+            mix_on(&library, &["Band A"], TODAY + 1),
+        );
+        assert_eq!(today.len(), 20);
+        let kept = today.iter().filter(|id| tomorrow.contains(id)).count();
+        assert!(kept < 15, "most of the list changes: {kept} of 20 kept");
+        // The draw changes which songs, not the shape: Band A keeps its share of an artist (a fifth, 4 of 20) in both.
+        for list in [&today, &tomorrow] {
+            assert_eq!(list.iter().filter(|id| id.starts_with('a')).count(), 4);
+        }
+    }
+
+    #[test]
+    fn over_many_days_a_song_that_fits_better_is_drawn_more_often() {
+        let library = many_to_draw_from();
+        let (mut close, mut far) = (0, 0);
+        for day in TODAY..TODAY + 60 {
+            for id in mix_on(&library, &["Band A"], day) {
+                close += usize::from(id.starts_with('c'));
+                far += usize::from(id.starts_with('f'));
+            }
+        }
+        // Per song, Close songs score higher than Far ones and are drawn more often, but Far ones are drawn too.
+        let (per_close, per_far) = (close as f64 / 40.0, far as f64 / 20.0);
+        assert!(per_close > per_far && far > 0, "close {close}, far {far}");
+        let steady_mix = explained(
+            &library,
+            &names(&["Band A"]),
+            &[],
+            &Decisions::default(),
+            &Enrichment::default(),
+            20,
+            &drawing(0.0),
+        );
+        assert!(
+            steady_mix[0].iter().all(|c| !c.id.starts_with('f')),
+            "with no variety only the best are taken"
+        );
+    }
+
+    #[test]
+    fn two_songs_of_one_artist_are_never_next_to_each_other_while_another_can_stand_between() {
+        let chosen = |id: &str, artist: Option<usize>| Chosen {
+            id: id.into(),
+            artist,
+            ..Chosen::default()
+        };
+        let list = vec![
+            chosen("a1", Some(1)),
+            chosen("a2", Some(1)),
+            chosen("a3", Some(1)),
+            chosen("b1", Some(2)),
+            chosen("x", None),
+            chosen("y", None),
+            chosen("a4", Some(1)),
+            chosen("a5", Some(1)),
+        ];
+        let ids: Vec<String> = apart(list).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["a1", "b1", "a2", "x", "a3", "y", "a4", "a5"]);
+    }
+
     /// The mixes for `TODAY`, each song with its reason.
     fn explained(
         library: &[Song],
@@ -905,7 +1102,7 @@ mod tests {
             decisions,
             enrichment,
             size,
-            &Tuning::default(),
+            &steady(),
         )
         .into_iter()
         .map(|mix| mix.into_iter().map(|song| song.id).collect())
@@ -970,7 +1167,7 @@ mod tests {
         assert_eq!(of("undated"), 0.0);
         let off = Tuning {
             new_boost: 0.0,
-            ..Tuning::default()
+            ..steady()
         };
         assert!(newness(&library, TODAY, &off).iter().all(|&l| l == 0.0));
     }
@@ -1031,7 +1228,7 @@ mod tests {
         }
         let tuning = Tuning {
             max_artist_share: 1.0,
-            ..Tuning::default()
+            ..steady()
         };
         let mix = &explained(
             &library,
@@ -1051,9 +1248,22 @@ mod tests {
         assert!(mix
             .iter()
             .all(|c| (c.new > 0.0) == c.id.starts_with("new-")));
+        // Spread, not queued: no three new songs in a row, and as many in the second half as in the first, give or take one.
+        // (Keeping one artist's songs apart comes last and may put two new songs side by side.)
         assert!(
-            new[0] > 0 && new.windows(2).all(|w| w[1] - w[0] >= 2),
+            new.windows(3).all(|w| w[2] - w[0] > 2)
+                && new
+                    .iter()
+                    .filter(|&&i| i >= ids.len() / 2)
+                    .count()
+                    .abs_diff(4)
+                    <= 1,
             "spread, not queued: {new:?} in {ids:?}"
+        );
+        let band_a = |id: &str| id.contains('a'); // a00, new-a0; the similar songs are each by an artist of their own
+        assert!(
+            ids.windows(2).all(|w| !(band_a(w[0]) && band_a(w[1]))),
+            "Band A is never twice in a row: {ids:?}"
         );
     }
 
@@ -1179,7 +1389,7 @@ mod tests {
             let tuning = Tuning {
                 base_share: share,
                 max_artist_share: 1.0,
-                ..Tuning::default()
+                ..steady()
             };
             let recent: Vec<String> = (0..4).map(|i| format!("A{i}")).collect();
             let mixes = explained(
@@ -1248,7 +1458,7 @@ mod tests {
         let tuning = Tuning {
             min_fit: 0.1,
             min_content: 0.0,
-            ..Tuning::default()
+            ..steady()
         };
         let mix: Vec<String> = explained(
             &library,
@@ -1761,7 +1971,7 @@ mod tests {
             &Decisions::default(),
             &Enrichment::default(),
             5,
-            &Tuning::default(),
+            &steady(),
         );
         let (base, similar): (Vec<&Chosen>, Vec<&Chosen>) =
             explained[0].iter().partition(|c| c.base);
@@ -1796,14 +2006,14 @@ mod tests {
         let lenient = run(
             Tuning {
                 min_fit: 0.1,
-                ..Tuning::default()
+                ..steady()
             },
             &["R1"],
         );
         let strict = run(
             Tuning {
                 min_fit: 0.95,
-                ..Tuning::default()
+                ..steady()
             },
             &["R1"],
         );
@@ -1814,11 +2024,11 @@ mod tests {
             lenient[0].len()
         );
         assert!(strict[0].iter().all(|c| c.base || c.tags >= 0.95));
-        let together = run(Tuning::default(), &["R1", "R2"]);
+        let together = run(steady(), &["R1", "R2"]);
         let apart = run(
             Tuning {
                 min_aligned: 1.5,
-                ..Tuning::default()
+                ..steady()
             },
             &["R1", "R2"],
         );
@@ -1841,11 +2051,11 @@ mod tests {
                 10,
                 &Tuning {
                     max_mixes,
-                    ..Tuning::default()
+                    ..steady()
                 },
             )
         };
-        assert_eq!(run(Tuning::default().max_mixes).len(), 3);
+        assert_eq!(run(steady().max_mixes).len(), 3);
         assert_eq!(
             run(2).len(),
             2,
