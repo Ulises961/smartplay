@@ -342,7 +342,7 @@ pub fn mood_mixes(
             {
                 continue;
             }
-            if first_year.is_some_and(|from| song.year.is_none_or(|y| y < from)) {
+            if first_year.is_some_and(|from| enrichment.year_of(song).is_none_or(|y| y < from)) {
                 continue;
             }
             if let (Some((low, high)), Some(bpm)) = (m.bpm, song.bpm) {

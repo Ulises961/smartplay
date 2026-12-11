@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::normalize::{fold, work_title};
+use crate::normalize::{fold, strip_remaster, work_title};
+use crate::taste::Song;
 
 /// A tag counts when it is at least this share of the artist's strongest tag (Last.fm scales the strongest to 100).
 const MIN_TAG_WEIGHT: f64 = 0.1;
@@ -46,10 +47,18 @@ pub struct ArtistInfo {
     pub top: Option<Vec<(String, u64)>>,
 }
 
-/// What is known of the artists of a library, by folded artist name.
+/// What is known of the artists of a library, by folded artist name, and the years their albums first came out.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Enrichment {
     artists: HashMap<String, ArtistInfo>,
+    /// The year each album first came out (see `years`), by [`album_key`].
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    album_years: HashMap<String, u16>,
+}
+
+/// How an album is known: its artist and its title, folded, the title without a remaster note.
+pub fn album_key(artist: &str, album: &str) -> String {
+    format!("{}\u{1}{}", fold(artist), fold(&strip_remaster(album)))
 }
 
 impl Enrichment {
@@ -67,6 +76,20 @@ impl Enrichment {
 
     pub fn len(&self) -> usize {
         self.artists.len()
+    }
+
+    /// Takes the years `years` holds (by [`album_key`]) as the years the albums first came out.
+    pub fn set_album_years(&mut self, years: HashMap<String, u16>) {
+        self.album_years = years;
+    }
+
+    /// The year a song came out: the first year of its album when it is known, else the year its file carries.
+    pub fn year_of(&self, song: &Song) -> Option<u16> {
+        self.album_years
+            .get(&album_key(&song.artist, &song.album))
+            .copied()
+            .or(song.year)
+            .filter(|&y| y > 0)
     }
 }
 
@@ -245,6 +268,24 @@ pub fn parse_similar(text: &str) -> Result<Vec<(String, f64)>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_comes_out_the_year_its_album_first_did_when_that_is_known_and_else_its_file_year() {
+        let song = |album: &str, year: Option<u16>| Song {
+            artist: "Portishead".into(),
+            album: album.into(),
+            year,
+            ..Default::default()
+        };
+        let mut known = Enrichment::default();
+        known.set_album_years([(album_key("portishead", "Dummy"), 1994)].into());
+        assert_eq!(
+            known.year_of(&song("Dummy (Remastered 2014)", Some(2014))),
+            Some(1994)
+        );
+        assert_eq!(known.year_of(&song("Third", Some(2008))), Some(2008));
+        assert_eq!(known.year_of(&song("Third", Some(0))), None);
+    }
 
     const TAGS: &str = r#"{"toptags":{"tag":[
         {"count":100,"name":"trip-hop","url":"u"},{"count":55,"name":"electronic","url":"u"},
