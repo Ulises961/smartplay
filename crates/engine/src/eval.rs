@@ -176,6 +176,7 @@ pub fn evaluate(input: &Input, size: usize, holdout_days: i64) -> Report {
         };
         let mood_context = moods::Context {
             heard: &heard,
+            played,
             decisions,
             enrichment,
             year,
@@ -373,21 +374,27 @@ fn why(song: &mix::Chosen) -> String {
             song.tags + song.together + 0.5 * song.close
         )
     };
-    reason + &new_why(song)
+    reason + &factors_why(song)
 }
 
 /// The reason a song is in a mood's mix: how much of the recipe it has.
 fn mood_why(song: &mix::Chosen) -> String {
-    format!("fits {:.2}", song.tags) + &new_why(song)
+    format!("fits {:.2}", song.tags) + &factors_why(song)
 }
 
-/// What being new added to a song's score, when it is new.
-fn new_why(song: &mix::Chosen) -> String {
+/// What multiplied a song's score, when anything did: being new, the user's plays and skips of it, its years apart.
+fn factors_why(song: &mix::Chosen) -> String {
+    let mut out = String::new();
     if song.new > 0.0 {
-        format!("; new, x{:.2}", 1.0 + song.new)
-    } else {
-        String::new()
+        let _ = write!(out, "; new x{:.2}", 1.0 + song.new);
     }
+    if song.liked != 0.0 {
+        let _ = write!(out, "; its plays x{:.2}", 1.0 + song.liked);
+    }
+    if song.era > 0.0 {
+        let _ = write!(out, "; years apart x{:.2}", 1.0 - song.era);
+    }
+    out
 }
 
 fn ratio(part: usize, whole: usize) -> f64 {

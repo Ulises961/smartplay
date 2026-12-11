@@ -960,6 +960,7 @@ fn route(store: &Store, url: &str, body: &str, bearer: Option<String>) -> (u16, 
                             &moods,
                             &moods::Context {
                                 heard: &plays::artist_counts(&played, baseline.as_ref()),
+                                played: &played,
                                 decisions: &decisions,
                                 enrichment: &enrichment,
                                 year: current_year(),
