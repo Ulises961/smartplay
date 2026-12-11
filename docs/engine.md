@@ -60,6 +60,24 @@ What Last.fm gives is Last.fm's, and its [API terms](https://www.last.fm/api/tos
 credit to Last.fm. smartplay stores the tags, close artists and most played tracks for the artists of your own library, a
 small part of the 100 MB the terms allow.
 
+## MusicBrainz: the years albums came out (optional)
+
+The year a file carries is often a reissue's: a 1975 album remastered in 2011 says 2011. The mixes weigh years a little (artists
+far apart in years fit less well) and a mood may keep to recent songs, so the year the album first came out is better:
+
+```bash
+SMARTPLAY_CONTACT=you@example.org smartplay-engine enrich-years SERVER USER [--limit N]
+```
+
+It asks MusicBrainz about the albums of the library, the albums of the artists heard most first, 200 a run by default and one a
+second, as MusicBrainz asks. It sends artist names and album titles, and nothing else; MusicBrainz requires every client to
+name a contact in its User-Agent, so set `SMARTPLAY_CONTACT` to a URL or an email of yours for the one command. A year is kept
+only when the release groups titled as the album and credited to its artist agree on it (the albums and EPs among them, when a
+single has the same name): MusicBrainz's top hit is never taken alone. What it finds is kept in `enrichment-musicbrainz.json`,
+shared by every user; run it again to go on where it stopped. An album it could not name is asked again after 90 days.
+
+What MusicBrainz gives is under its own licences: <https://musicbrainz.org/doc/About/Data_License>.
+
 ## ListenBrainz (optional)
 
 Plays heard elsewhere (another server, a phone, a streaming service whose player sends its listens to ListenBrainz) can come

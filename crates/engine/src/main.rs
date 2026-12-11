@@ -5,6 +5,7 @@ mod eval;
 mod history;
 mod lastfm;
 mod listenbrainz;
+mod musicbrainz;
 
 use serde::{Deserialize, Serialize};
 use smartplay_core::{
@@ -154,6 +155,34 @@ impl Store {
         let text = serde_json::to_string(cache).map_err(|e| e.to_string())?;
         fs::write(&tmp, text).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    }
+
+    fn musicbrainz_path(&self) -> PathBuf {
+        let dir = self.0.parent().map(PathBuf::from).unwrap_or_default();
+        dir.join("enrichment-musicbrainz.json")
+    }
+
+    /// What MusicBrainz said of the years albums first came out, shared by every user; nothing when it was never asked.
+    fn musicbrainz(&self) -> musicbrainz::Cache {
+        fs::read_to_string(self.musicbrainz_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_musicbrainz(&self, cache: &musicbrainz::Cache) -> Result<(), String> {
+        let path = self.musicbrainz_path();
+        let tmp = path.with_extension("tmp");
+        let text = serde_json::to_string(cache).map_err(|e| e.to_string())?;
+        fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    }
+
+    /// Everything outside services said, as the mixes read it: what Last.fm said of artists and the years MusicBrainz gave.
+    fn enrichment(&self) -> smartplay_core::enrich::Enrichment {
+        let mut known = self.lastfm().known;
+        known.set_album_years(self.musicbrainz().years);
+        known
     }
 
     fn recent_path(&self, server: &str, user: &str) -> PathBuf {
@@ -447,11 +476,13 @@ fn main() {
         Some("enrich") => enrich_command(store, &args[1..]),
         Some("import-lastfm") => import_lastfm_command(store, &args[1..]),
         Some("import-listenbrainz") => import_listenbrainz_command(store, &args[1..]),
+        Some("enrich-years") => enrich_years_command(store, &args[1..]),
         _ => eprintln!(
             "usage: smartplay-engine serve [--bind ADDR] [--data DIR] | servers add|list|remove NAME\n       \
              smartplay-engine artists same|different SERVER USER NAME NAME | artists list SERVER USER\n       \
              smartplay-engine enrich SERVER USER [--limit N] [--data DIR]   (the key is in SMARTPLAY_LASTFM_KEY)\n       \
              smartplay-engine import-lastfm SERVER USER --lastfm-user NAME [--pages N] [--data DIR]\n       \
+             smartplay-engine enrich-years SERVER USER [--limit N] [--data DIR]   (a contact in SMARTPLAY_CONTACT)\n       \
              smartplay-engine import-listenbrainz SERVER USER --export DIR | --listenbrainz-user NAME [--days N] [--data DIR]\n       \
              smartplay-engine moods [--data DIR]   (the moods in use, as JSON; put your own in DIR/moods.json)\n       \
              smartplay-engine eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--new-boost X] [--new-days N] [--variety X] [--data DIR]\n       \
@@ -614,6 +645,70 @@ fn import_lastfm_command(store: Store, args: &[String]) {
     }
 }
 
+/// Asks MusicBrainz the year each album of a user's library first came out, a few hundred albums a run (one a second), the
+/// albums of the artists heard most first. MusicBrainz needs a contact for its User-Agent, given in `SMARTPLAY_CONTACT`.
+fn enrich_years_command(store: Store, args: &[String]) {
+    let Some(contact) = std::env::var("SMARTPLAY_CONTACT")
+        .ok()
+        .filter(|c| !c.trim().is_empty())
+    else {
+        return eprintln!(
+            "set SMARTPLAY_CONTACT to a URL or an email MusicBrainz can reach you at: it asks every client for one (artist \
+             names and album titles are sent to MusicBrainz, and nothing else)"
+        );
+    };
+    let words = positional(args);
+    let [server, user] = words.as_slice() else {
+        return eprintln!("usage: enrich-years SERVER USER [--limit N]");
+    };
+    let Some(library) = store.library(server, user) else {
+        return eprintln!(
+            "the engine holds no library for {user} on {server}: run the plugin once"
+        );
+    };
+    let mut left = args
+        .iter()
+        .position(|a| a == "--limit")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200usize);
+    let order = musicbrainz::albums_to_ask(
+        &library.songs,
+        &store.plays(server, user),
+        store.baseline(server, user).as_ref(),
+    );
+    let client = musicbrainz::Client::new(&contact);
+    let mut cache = store.musicbrainz();
+    let mut total = lastfm::Outcome::default();
+    // In steps, saving after each, so that a run that is cut short keeps what it has.
+    while left > 0 {
+        let step = musicbrainz::fill(&mut cache, &order, &client, left.min(10), now() as i64);
+        if let Err(e) = store.save_musicbrainz(&cache) {
+            return eprintln!("what MusicBrainz said could not be kept: {e}");
+        }
+        left -= step.asked.min(left);
+        total.asked += step.asked;
+        total.known += step.known;
+        total.unknown += step.unknown;
+        total.skipped += step.skipped;
+        if step.stopped.is_some() || step.asked == 0 {
+            total.stopped = step.stopped;
+            break;
+        }
+    }
+    println!(
+        "asked about {} albums: {} years found, {} not named for sure, {} left for later; {} albums have a year now",
+        total.asked,
+        total.known,
+        total.unknown,
+        total.skipped,
+        cache.years.len()
+    );
+    if let Some(why) = total.stopped {
+        eprintln!("stopped: MusicBrainz could not answer ({why}); run it again later to go on");
+    }
+}
+
 /// Brings a user's ListenBrainz history in as plays: the whole of it from an unzipped export (`--export DIR`, no network), or
 /// the listens since the last one kept (`--listenbrainz-user NAME`; the last `--days` days, 30 by default, when none is kept
 /// yet). The API needs a contact for its User-Agent, which the operator gives in `SMARTPLAY_CONTACT`.
@@ -734,7 +829,7 @@ fn eval_command(store: Store, args: &[String]) {
         );
     };
     let (played, baseline) = (store.plays(server, user), store.baseline(server, user));
-    let (decisions, cache) = (store.decisions(server, user), store.lastfm());
+    let (decisions, enrichment) = (store.decisions(server, user), store.enrichment());
     let recent = store.recent(server, user);
     let report = eval::evaluate(
         &eval::Input {
@@ -743,7 +838,7 @@ fn eval_command(store: Store, args: &[String]) {
             baseline: baseline.as_ref(),
             recent: &recent,
             decisions: &decisions,
-            enrichment: &cache.known,
+            enrichment: &enrichment,
             tuning,
             moods: &moods,
             year: current_year(),
@@ -995,7 +1090,7 @@ fn route(store: &Store, url: &str, body: &str, bearer: Option<String>) -> (u16, 
                     // A setting that cannot be used is reported and the defaults stand in, so that a typo in a file
                     // cannot stop the playlists.
                     let tuning = or_defaults(store.tuning(), mix::Tuning::default());
-                    let enrichment = store.lastfm().known;
+                    let enrichment = store.enrichment();
                     let moods = or_defaults(store.moods(), moods::defaults());
                     let mood_names: Vec<&str> = moods.iter().map(|m| m.name.as_str()).collect();
                     let mut mixes: Vec<Mix> = mix::recent_artist_mixes(

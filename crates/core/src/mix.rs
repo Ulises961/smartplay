@@ -270,7 +270,7 @@ pub fn recent_artist_mixes(
         .map(|s| (s, artist(&s.artist).filter(|_| !s.artist.trim().is_empty())))
         .collect();
     let profiles = basis.profiles(&songs, &recent_artists);
-    let years = artist_years(&songs);
+    let years = artist_years(&songs, enrichment);
     let song_artists: Vec<Option<usize>> = songs.iter().map(|(_, a)| *a).collect();
     let liked = song_affinity(library, &song_artists, played, day, &artist);
 
@@ -340,7 +340,7 @@ pub fn recent_artist_mixes(
                     // Whether a song fits is judged before it is lifted for being new or played, or lowered for its year.
                     if score >= tuning.min_fit && (!content_known || content >= tuning.min_content)
                     {
-                        let era = era_gap(song.year.filter(|&y| y > 0).map(f64::from), group_year);
+                        let era = era_gap(enrichment.year_of(song).map(f64::from), group_year);
                         similar.push(Candidate {
                             chosen: Chosen {
                                 id: song.id.clone(),
@@ -625,7 +625,7 @@ pub fn mix_fit(
         &basis.clusters,
         enrichment,
         &|name| basis.artist(name),
-        &artist_years(&songs),
+        &artist_years(&songs, enrichment),
     );
     Some(affinity.values().sum::<f64>() / (artists.len() * (artists.len() - 1) / 2) as f64)
 }
@@ -812,11 +812,11 @@ fn era_gap(a: Option<f64>, b: Option<f64>) -> f64 {
     }
 }
 
-/// The middle year of each artist's songs that carry one.
-fn artist_years(songs: &[(&Song, Option<usize>)]) -> BTreeMap<usize, f64> {
+/// The middle year of each artist's songs whose year is known (see `Enrichment::year_of`).
+fn artist_years(songs: &[(&Song, Option<usize>)], enrichment: &Enrichment) -> BTreeMap<usize, f64> {
     let mut years: BTreeMap<usize, Vec<u16>> = BTreeMap::new();
     for (song, a) in songs {
-        if let (Some(a), Some(y)) = (a, song.year.filter(|&y| y > 0)) {
+        if let (Some(a), Some(y)) = (a, enrichment.year_of(song)) {
             years.entry(*a).or_default().push(y);
         }
     }

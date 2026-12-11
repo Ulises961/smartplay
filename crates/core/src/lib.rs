@@ -23,6 +23,7 @@ pub mod plays;
 pub mod protocol;
 pub mod scrobbles;
 pub mod taste;
+pub mod years;
 
 /// A way to call a Subsonic-compatible server. `request` is the endpoint with its query,
 /// e.g. `getStarred2?u=me`, and the answer is the raw JSON body.
