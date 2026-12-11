@@ -4,6 +4,7 @@
 mod eval;
 mod history;
 mod lastfm;
+mod listenbrainz;
 
 use serde::{Deserialize, Serialize};
 use smartplay_core::{
@@ -445,11 +446,13 @@ fn main() {
         Some("moods") => moods_command(store),
         Some("enrich") => enrich_command(store, &args[1..]),
         Some("import-lastfm") => import_lastfm_command(store, &args[1..]),
+        Some("import-listenbrainz") => import_listenbrainz_command(store, &args[1..]),
         _ => eprintln!(
             "usage: smartplay-engine serve [--bind ADDR] [--data DIR] | servers add|list|remove NAME\n       \
              smartplay-engine artists same|different SERVER USER NAME NAME | artists list SERVER USER\n       \
              smartplay-engine enrich SERVER USER [--limit N] [--data DIR]   (the key is in SMARTPLAY_LASTFM_KEY)\n       \
              smartplay-engine import-lastfm SERVER USER --lastfm-user NAME [--pages N] [--data DIR]\n       \
+             smartplay-engine import-listenbrainz SERVER USER --export DIR | --listenbrainz-user NAME [--days N] [--data DIR]\n       \
              smartplay-engine moods [--data DIR]   (the moods in use, as JSON; put your own in DIR/moods.json)\n       \
              smartplay-engine eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--new-boost X] [--new-days N] [--variety X] [--data DIR]\n       \
              smartplay-engine import SERVER USER FILE [--source NAME] [--data DIR] | purge SERVER USER [--data DIR]"
@@ -602,6 +605,65 @@ fn import_lastfm_command(store: Store, args: &[String]) {
     match store.play_log(server, user).append_many(plays) {
         Ok(added) => println!(
             "{read} plays read from Last.fm, {added} new, {} already kept",
+            read - added
+        ),
+        Err(e) => return eprintln!("the history could not be written: {e}"),
+    }
+    if let Some(why) = stopped {
+        eprintln!("stopped: {why}; run it again later to go on (what was read is kept)");
+    }
+}
+
+/// Brings a user's ListenBrainz history in as plays: the whole of it from an unzipped export (`--export DIR`, no network), or
+/// the listens since the last one kept (`--listenbrainz-user NAME`; the last `--days` days, 30 by default, when none is kept
+/// yet). The API needs a contact for its User-Agent, which the operator gives in `SMARTPLAY_CONTACT`.
+fn import_listenbrainz_command(store: Store, args: &[String]) {
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+    };
+    let usage =
+        "usage: import-listenbrainz SERVER USER --export DIR | --listenbrainz-user NAME [--days N]";
+    let words = positional(args);
+    let [server, user] = words.as_slice() else {
+        return eprintln!("{usage}");
+    };
+    let (plays, stopped) = match (flag("--export"), flag("--listenbrainz-user")) {
+        (Some(dir), None) => match listenbrainz::read_export(std::path::Path::new(dir)) {
+            Ok((plays, bad)) => {
+                if bad > 0 {
+                    eprintln!("{bad} lines of the export are not listens and were skipped");
+                }
+                (plays, None)
+            }
+            Err(e) => return eprintln!("{e}"),
+        },
+        (None, Some(name)) => {
+            let Some(contact) = std::env::var("SMARTPLAY_CONTACT")
+                .ok()
+                .filter(|c| !c.trim().is_empty())
+            else {
+                return eprintln!(
+                    "set SMARTPLAY_CONTACT to a URL or an email ListenBrainz can reach you at: it asks every client for one"
+                );
+            };
+            let days: i64 = flag("--days").and_then(|v| v.parse().ok()).unwrap_or(30);
+            let since = store
+                .plays(server, user)
+                .iter()
+                .filter(|p| p.source == smartplay_core::listens::SOURCE)
+                .map(|p| p.at)
+                .max()
+                .unwrap_or(now() as i64 - days.max(1) * 86_400);
+            listenbrainz::fetch_since(&listenbrainz::Client::new(&contact), name, since)
+        }
+        _ => return eprintln!("{usage}"),
+    };
+    let read = plays.len();
+    match store.play_log(server, user).append_many(plays) {
+        Ok(added) => println!(
+            "{read} plays read from ListenBrainz, {added} new, {} already kept",
             read - added
         ),
         Err(e) => return eprintln!("the history could not be written: {e}"),

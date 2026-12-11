@@ -14,6 +14,7 @@ pub fn playlist_name(title: &str) -> String {
 pub mod enrich;
 pub mod identity;
 pub mod library;
+pub mod listens;
 pub mod mix;
 pub mod moods;
 pub mod normalize;
