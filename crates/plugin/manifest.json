@@ -1,7 +1,7 @@
 {
   "name": "smartplay",
   "author": "Ulises961",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Smart playlists for each user you grant: mixes of the artists they play and moods such as Focus and Classical, written by the smartplay engine that runs beside Navidrome",
   "config": {
     "schema": {
