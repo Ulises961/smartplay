@@ -342,6 +342,17 @@ fn fill(base: &[Chosen], similar: &[Chosen], size: usize, base_share: f64) -> Ve
     interleave(&base[..take_base], &similar[..take_similar], base_share)
 }
 
+/// Whether the library holds songs of an artist, by any of the ways it spells the artist (folded): the test
+/// `plays::seed_artists` takes, and the one the mixes make when they look up their seeds.
+pub fn held_artists(library: &[Song]) -> impl Fn(&str) -> bool {
+    let held: BTreeSet<String> = library
+        .iter()
+        .map(|s| fold(&s.artist))
+        .filter(|a| !a.is_empty())
+        .collect();
+    move |name: &str| held.contains(&fold(name))
+}
+
 /// What the mixes and their checks are worked out from: who is who, the tags of the songs and what was heard together.
 pub(crate) struct Basis {
     pub(crate) clusters: Vec<crate::identity::Cluster>,

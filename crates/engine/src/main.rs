@@ -914,7 +914,12 @@ fn route(store: &Store, url: &str, body: &str, bearer: Option<String>) -> (u16, 
                     // places the plays leave, for the time before the engine was told about plays.
                     let played = store.plays(&server.name, &req.user);
                     let baseline = store.baseline(&server.name, &req.user);
-                    let recent = plays::seed_artists(&played, baseline.as_ref(), &req.recent);
+                    let recent = plays::seed_artists(
+                        &played,
+                        baseline.as_ref(),
+                        &req.recent,
+                        mix::held_artists(&copy.songs),
+                    );
                     // A setting that cannot be used is reported and the defaults stand in, so that a typo in a file
                     // cannot stop the playlists.
                     let tuning = or_defaults(store.tuning(), mix::Tuning::default());

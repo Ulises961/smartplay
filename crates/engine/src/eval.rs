@@ -156,7 +156,7 @@ pub fn evaluate(input: &Input, size: usize, holdout_days: i64) -> Report {
         .map(|s| (s.id.as_str(), format!("{} - {}", s.artist, s.title)))
         .collect();
 
-    let seeds = plays::seed_artists(played, baseline, recent);
+    let seeds = plays::seed_artists(played, baseline, recent, mix::held_artists(library));
     let explained = mix::recent_artist_mixes_explained(
         library, &seeds, played, decisions, enrichment, size, &tuning,
     );
@@ -263,7 +263,7 @@ fn holdout(input: &Input, enrichment: &Enrichment, size: usize, days: i64) -> Op
     if before.is_empty() || hidden.is_empty() {
         return None;
     }
-    let seeds = plays::seed_artists(before, baseline, &[]);
+    let seeds = plays::seed_artists(before, baseline, &[], mix::held_artists(library));
     let mixes = mix::recent_artist_mixes_explained(
         library,
         &seeds,
