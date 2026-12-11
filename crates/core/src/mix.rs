@@ -42,6 +42,12 @@ pub struct Tuning {
     pub max_artist_share: f64,
     /// At most this many mixes are made; the groups with the most recent artists come first.
     pub max_mixes: usize,
+    /// How much a song added to the library on the day lifts its score: it is multiplied by one plus this, and the lift
+    /// fades to nothing over `new_days`. 0 turns it off. It lifts a song among those that fit; it never lets in one that
+    /// does not.
+    pub new_boost: f64,
+    /// How many days a song counts as new.
+    pub new_days: u32,
 }
 
 impl Default for Tuning {
@@ -53,6 +59,8 @@ impl Default for Tuning {
             min_content: 0.45,
             max_artist_share: 0.2,
             max_mixes: 3,
+            new_boost: 1.0,
+            new_days: 90,
         }
     }
 }
@@ -81,6 +89,7 @@ impl Tuning {
             ("min_aligned", self.min_aligned),
             ("min_fit", self.min_fit),
             ("min_content", self.min_content),
+            ("new_boost", self.new_boost),
         ] {
             if !v.is_finite() || v < 0.0 {
                 return Err(format!("{name} must be 0 or more, not {v}"));
@@ -89,8 +98,103 @@ impl Tuning {
         if self.max_mixes == 0 {
             return Err("max_mixes must be at least 1".into());
         }
+        if self.new_days == 0 {
+            return Err("new_days must be at least 1".into());
+        }
         Ok(())
     }
+}
+
+/// What the mixes are made with besides the library, the artists they start from and the tuning.
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    /// The user's history of plays, in time order; may be empty.
+    pub played: &'a [Play],
+    pub decisions: &'a Decisions,
+    /// What outside services say of the artists; may be empty.
+    pub enrichment: &'a Enrichment,
+    /// The day the mixes are for, in days since the epoch (see [`day_number`]): what is new is judged against it. A day and
+    /// not a time, so that the mixes stay the same all day and the playlists are not written again at every run.
+    pub day: i64,
+}
+
+/// The day of an ISO 8601 date (`2026-10-30` or `2026-10-30T10:00:00Z`, the rest after the date is not read), in days since
+/// 1970-01-01; nothing when it is not a date.
+pub fn day_number(iso: &str) -> Option<i64> {
+    let date = iso.trim().get(..10)?;
+    let mut parts = date.split('-');
+    let (y, m, d): (i64, i64, i64) = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Days from the civil date, counted in eras of 400 years that start on 1 March (H. Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let year_of_era = y - era * 400;
+    let day_of_year = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+/// More than this share of the songs with a date added counting as new means the library itself is new (a first scan, a
+/// move to another server): no song is then new against the others, and none is lifted.
+const NEW_LIBRARY_SHARE: f64 = 0.5;
+
+/// How much being added lately lifts each song of `library` on `day`, in its order: `tuning.new_boost` for a song added
+/// that day, fading to 0 at `tuning.new_days`; 0 for a song with no date added. A date a day ahead counts as the day (the
+/// server's clock and the engine's may differ); one further ahead is not believed.
+pub fn newness(library: &[Song], day: i64, tuning: &Tuning) -> Vec<f64> {
+    let window = i64::from(tuning.new_days);
+    let age: Vec<Option<i64>> = library
+        .iter()
+        .map(|s| {
+            let added = s.created.as_deref().and_then(day_number)?;
+            Some(day - added).filter(|age| (-1..window).contains(age))
+        })
+        .collect();
+    let dated = library
+        .iter()
+        .filter(|s| s.created.as_deref().and_then(day_number).is_some())
+        .count();
+    let new = age.iter().flatten().count();
+    if tuning.new_boost <= 0.0 || new as f64 > NEW_LIBRARY_SHARE * dated as f64 {
+        return vec![0.0; library.len()];
+    }
+    age.into_iter()
+        .map(|age| {
+            age.map_or(0.0, |age| {
+                tuning.new_boost * (1.0 - age.max(0) as f64 / window as f64)
+            })
+        })
+        .collect()
+}
+
+/// The list with its new songs (see [`Chosen::new`]) moved to even places through it and the others kept in their order:
+/// a mix neither starts with all its new songs nor hides them at the end.
+pub(crate) fn spread(list: &[Chosen]) -> Vec<Chosen> {
+    let (new, old): (Vec<&Chosen>, Vec<&Chosen>) = list.iter().partition(|c| c.new > 0.0);
+    if new.is_empty() || old.is_empty() {
+        return list.to_vec();
+    }
+    let (n, m) = (new.len(), list.len());
+    let (mut new, mut old) = (new.into_iter(), old.into_iter());
+    let mut placed = 0;
+    let mut spread = Vec::with_capacity(m);
+    for i in 0..m {
+        // The k-th new song goes to the middle of the k-th of n equal stretches of the list.
+        let next = if placed < n && i == (2 * placed + 1) * m / (2 * n) {
+            placed += 1;
+            new.next()
+        } else {
+            old.next()
+        };
+        spread.extend(next.cloned());
+    }
+    spread
 }
 
 /// How much an artist played in the same sittings as the base adds to the score of its songs, next to the tags' cosine
@@ -116,51 +220,27 @@ type Profile = BTreeMap<String, f64>;
 /// No artist takes more than `Tuning::max_artist_share` of a mix, unless that is the only way to fill it. A similar song
 /// that scores under `Tuning::min_fit` is not used: the mix is left short.
 ///
-/// `played` is the user's history of plays, in time order: the artists heard in the same sittings as a mix's base artists
-/// make its similar songs likelier. It may be empty. So may `enrichment`, what outside services say of the artists: their
-/// crowd tags are added to the tags of their songs, and the artists they call close to a mix's base artists make its
-/// similar songs likelier.
+/// The context's `played`, the user's history of plays: the artists heard in the same sittings as a mix's base artists make
+/// its similar songs likelier. Its `enrichment`, what outside services say of the artists: their crowd tags are added to the
+/// tags of their songs, and the artists they call close to a mix's base artists make its similar songs likelier.
+///
+/// A song added to the library lately (see [`newness`]) is likelier, among the songs that fit, and the new songs a mix gets
+/// are spread through it rather than put first.
+///
+/// Each song comes with the reason it is there.
 pub fn recent_artist_mixes(
     library: &[Song],
     recent: &[String],
-    played: &[Play],
-    decisions: &Decisions,
-    enrichment: &Enrichment,
-    size: usize,
-) -> Vec<Vec<String>> {
-    let tuning = Tuning::default();
-    recent_artist_mixes_explained(
-        library, recent, played, decisions, enrichment, size, &tuning,
-    )
-    .into_iter()
-    .map(|mix| mix.into_iter().map(|song| song.id).collect())
-    .collect()
-}
-
-/// A song of a mix, and why it is there.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Chosen {
-    pub id: String,
-    /// It is of one of the artists played lately (the base), and not a similar song.
-    pub base: bool,
-    /// For a similar song, the three things that bring it in, which add up to its score: the cosine of its tags with
-    /// the base, how often its artist was heard in the sittings of the base, and how close outside services call that
-    /// artist (the last counts half). All zero for a song of the base.
-    pub tags: f64,
-    pub together: f64,
-    pub close: f64,
-}
-
-/// The same mixes as [`recent_artist_mixes`] (which uses the default `tuning`), each song with the reason it is there.
-pub fn recent_artist_mixes_explained(
-    library: &[Song],
-    recent: &[String],
-    played: &[Play],
-    decisions: &Decisions,
-    enrichment: &Enrichment,
+    context: &Context,
     size: usize,
     tuning: &Tuning,
 ) -> Vec<Vec<Chosen>> {
+    let Context {
+        played,
+        decisions,
+        enrichment,
+        day,
+    } = *context;
     if size == 0 {
         return vec![];
     }
@@ -168,6 +248,7 @@ pub fn recent_artist_mixes_explained(
     let artist = |name: &str| basis.artist(name);
     let clusters = &basis.clusters;
     let (tags, weight, sittings) = (&basis.tags, &basis.weight, &basis.sittings);
+    let new = newness(library, day, tuning);
 
     let mut recent_artists: Vec<usize> = vec![];
     for a in recent.iter().filter_map(|name| artist(name)) {
@@ -215,7 +296,7 @@ pub fn recent_artist_mixes_explained(
 
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let (mut base, mut similar) = (vec![], vec![]);
-        for ((song, a), song_tags) in songs.iter().zip(tags) {
+        for (((song, a), song_tags), &new) in songs.iter().zip(tags).zip(&new) {
             if used.contains(song.id.as_str()) || !seen.insert(song.id.as_str()) {
                 continue;
             }
@@ -224,12 +305,13 @@ pub fn recent_artist_mixes_explained(
                     chosen: Chosen {
                         id: song.id.clone(),
                         base: true,
+                        new,
                         ..Chosen::default()
                     },
                     artist: Some(*a),
                     song: song_key(song),
                     // Between 1 and 2: the latest artist leads, but not by so much that it crowds the others out.
-                    score: 1.0 + 1.0 / (1 + rank(*a)) as f64,
+                    score: (1.0 + 1.0 / (1 + rank(*a)) as f64) * (1.0 + new),
                 }),
                 Some(a) if recent_artists.contains(a) => {}
                 _ => {
@@ -239,6 +321,7 @@ pub fn recent_artist_mixes_explained(
                     let score = by_tags + CO_LISTENING_WEIGHT * heard + SIMILAR_WEIGHT * named;
                     let content = by_tags + SIMILAR_WEIGHT * named;
                     let content_known = !song_tags.is_empty() || named > 0.0;
+                    // Whether a song fits is judged before it is lifted for being new.
                     if score >= tuning.min_fit && (!content_known || content >= tuning.min_content)
                     {
                         similar.push(Candidate {
@@ -248,10 +331,11 @@ pub fn recent_artist_mixes_explained(
                                 tags: by_tags,
                                 together: heard,
                                 close: named,
+                                new,
                             },
                             artist: *a,
                             song: song_key(song),
-                            score,
+                            score: score * (1.0 + new),
                         });
                     }
                 }
@@ -297,6 +381,23 @@ pub fn recent_artist_mixes_explained(
     mixes
 }
 
+/// A song of a mix, and why it is there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chosen {
+    pub id: String,
+    /// It is of one of the artists played lately (the base), and not a similar song.
+    pub base: bool,
+    /// For a similar song, the three things that bring it in, which add up to its score: the cosine of its tags with
+    /// the base, how often its artist was heard in the sittings of the base, and how close outside services call that
+    /// artist (the last counts half). All zero for a song of the base.
+    pub tags: f64,
+    pub together: f64,
+    pub close: f64,
+    /// How much being added to the library lately lifted it (see [`newness`]): its score was multiplied by one plus this.
+    /// 0 for a song that is not new.
+    pub new: f64,
+}
+
 /// The name of the playlist of a mix of artists: the artists it is built on, the first two of them by how lately they were
 /// played, and how many more there are (`Queen, David Bowie +1 - Smartplay`). Two mixes never share one (their artists are
 /// different). An artist that is called like a mood (a band called `Focus`) would give the mood's name and each would rewrite
@@ -333,13 +434,18 @@ fn mix_title(library: &[Song], mix: &[Chosen]) -> String {
 }
 
 /// The mix of up to `size` songs from the base and the similar songs, `base_share` of them from the base: whichever part
-/// cannot give its share, the other fills the gap.
+/// cannot give its share, the other fills the gap. The new songs are then spread through the whole mix, which may put a
+/// base song where a similar one was due: the shares stay, only the weave moves.
 fn fill(base: &[Chosen], similar: &[Chosen], size: usize, base_share: f64) -> Vec<Chosen> {
     let want_base = (size as f64 * base_share).ceil() as usize;
     let mut take_base = base.len().min(want_base);
     let take_similar = similar.len().min(size - take_base);
     take_base = base.len().min(size - take_similar);
-    interleave(&base[..take_base], &similar[..take_similar], base_share)
+    spread(&interleave(
+        &base[..take_base],
+        &similar[..take_similar],
+        base_share,
+    ))
 }
 
 /// Whether the library holds songs of an artist, by any of the ways it spells the artist (folded): the test
@@ -761,8 +867,213 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The day the tests make mixes for: 2026-12-01.
+    const TODAY: i64 = 20_788;
+
+    /// The mixes for `TODAY`, each song with its reason.
+    fn explained(
+        library: &[Song],
+        recent: &[String],
+        played: &[Play],
+        decisions: &Decisions,
+        enrichment: &Enrichment,
+        size: usize,
+        tuning: &Tuning,
+    ) -> Vec<Vec<Chosen>> {
+        let context = Context {
+            played,
+            decisions,
+            enrichment,
+            day: TODAY,
+        };
+        recent_artist_mixes(library, recent, &context, size, tuning)
+    }
+
+    /// The ids of the mixes for `TODAY` with the default tuning.
+    fn plain(
+        library: &[Song],
+        recent: &[String],
+        played: &[Play],
+        decisions: &Decisions,
+        enrichment: &Enrichment,
+        size: usize,
+    ) -> Vec<Vec<String>> {
+        explained(
+            library,
+            recent,
+            played,
+            decisions,
+            enrichment,
+            size,
+            &Tuning::default(),
+        )
+        .into_iter()
+        .map(|mix| mix.into_iter().map(|song| song.id).collect())
+        .collect()
+    }
+
+    #[test]
+    fn a_date_is_counted_in_days_since_1970() {
+        assert_eq!(day_number("1970-01-01"), Some(0));
+        assert_eq!(day_number("2026-12-01T23:59:59Z"), Some(TODAY));
+        assert_eq!(day_number("2000-03-01"), Some(11_017));
+        assert_eq!(day_number("1969-12-31"), Some(-1));
+        assert_eq!(day_number("2026-13-01"), None);
+        assert_eq!(day_number("yesterday"), None);
+        assert_eq!(day_number(" "), None);
+    }
+
+    /// `song`, added to the library `days_ago` days before `TODAY` (only the days the tests use are written out).
+    fn added(mut song: Song, days_ago: i64) -> Song {
+        let date = match days_ago {
+            -1 => "2026-12-02",
+            0 => "2026-12-01",
+            1 => "2026-11-30",
+            45 => "2026-10-17",
+            89 => "2026-09-03",
+            90 => "2026-09-02",
+            400 => "2025-10-27",
+            _ => panic!("no date written for {days_ago} days ago"),
+        };
+        assert_eq!(day_number(date), Some(TODAY - days_ago));
+        song.created = Some(format!("{date}T10:00:00Z"));
+        song
+    }
+
+    #[test]
+    fn a_new_song_is_lifted_by_the_boost_fading_over_the_days_it_counts_as_new() {
+        let mut library: Vec<Song> = (0..10)
+            .map(|i| added(song(&format!("old{i}"), "A", &[], &[]), 400))
+            .collect();
+        for (id, days) in [
+            ("d0", 0),
+            ("d45", 45),
+            ("d89", 89),
+            ("d90", 90),
+            ("ahead", -1),
+        ] {
+            library.push(added(song(id, "A", &[], &[]), days));
+        }
+        library.push(song("undated", "A", &[], &[]));
+        let lift = newness(&library, TODAY, &Tuning::default());
+        let of = |id: &str| lift[library.iter().position(|s| s.id == id).unwrap()];
+        assert_eq!(of("old0"), 0.0);
+        assert_eq!(of("d0"), 1.0);
+        assert_eq!(
+            of("ahead"),
+            1.0,
+            "a day ahead is the server's clock, not the future"
+        );
+        assert!((of("d45") - 0.5).abs() < 1e-9);
+        assert!(of("d89") > 0.0 && of("d89") < 0.02);
+        assert_eq!(of("d90"), 0.0);
+        assert_eq!(of("undated"), 0.0);
+        let off = Tuning {
+            new_boost: 0.0,
+            ..Tuning::default()
+        };
+        assert!(newness(&library, TODAY, &off).iter().all(|&l| l == 0.0));
+    }
+
+    #[test]
+    fn a_library_mostly_added_lately_is_a_new_library_and_lifts_nothing() {
+        let mut library: Vec<Song> = (0..6)
+            .map(|i| added(song(&format!("n{i}"), "A", &[], &[]), 1))
+            .collect();
+        library.extend((0..4).map(|i| added(song(&format!("o{i}"), "A", &[], &[]), 400)));
+        assert!(newness(&library, TODAY, &Tuning::default())
+            .iter()
+            .all(|&l| l == 0.0));
+    }
+
+    #[test]
+    fn new_songs_that_fit_are_preferred_and_spread_through_the_mix_and_new_songs_that_do_not_fit_stay_out(
+    ) {
+        // Band A has 20 old songs and 4 new ones; Rock has 20 old similar songs and 4 new ones; Jazz is new and fits nothing.
+        let mut library = vec![];
+        for i in 0..20 {
+            library.push(added(
+                song(&format!("a{i:02}"), "Band A", &["Rock"], &[]),
+                400,
+            ));
+            library.push(added(
+                song(&format!("r{i:02}"), &format!("Rock {i}"), &["Rock"], &[]),
+                400,
+            ));
+            library.push(added(
+                song(&format!("j{i:02}"), &format!("Jazz {i}"), &["Jazz"], &[]),
+                400,
+            ));
+        }
+        for i in 0..4 {
+            library.push(added(
+                song(&format!("new-a{i}"), "Band A", &["Rock"], &[]),
+                1,
+            ));
+            library.push(added(
+                song(
+                    &format!("new-r{i}"),
+                    &format!("New Rock {i}"),
+                    &["Rock"],
+                    &[],
+                ),
+                1,
+            ));
+            library.push(added(
+                song(
+                    &format!("new-j{i}"),
+                    &format!("New Jazz {i}"),
+                    &["Jazz"],
+                    &[],
+                ),
+                1,
+            ));
+        }
+        let tuning = Tuning {
+            max_artist_share: 1.0,
+            ..Tuning::default()
+        };
+        let mix = &explained(
+            &library,
+            &names(&["Band A"]),
+            &[],
+            &Decisions::default(),
+            &Enrichment::default(),
+            20,
+            &tuning,
+        )[0];
+        let ids: Vec<&str> = mix.iter().map(|c| c.id.as_str()).collect();
+        let new: Vec<usize> = (0..ids.len())
+            .filter(|&i| ids[i].starts_with("new-"))
+            .collect();
+        assert_eq!(new.len(), 8, "every new song that fits is in: {ids:?}");
+        assert!(ids.iter().all(|id| !id.contains('j')), "{ids:?}");
+        assert!(mix
+            .iter()
+            .all(|c| (c.new > 0.0) == c.id.starts_with("new-")));
+        assert!(
+            new[0] > 0 && new.windows(2).all(|w| w[1] - w[0] >= 2),
+            "spread, not queued: {new:?} in {ids:?}"
+        );
+    }
+
+    #[test]
+    fn spreading_puts_the_new_songs_in_the_middle_of_equal_stretches_and_keeps_the_order_of_the_rest(
+    ) {
+        let list: Vec<Chosen> = ["n1", "n2", "o1", "o2", "o3", "o4"]
+            .iter()
+            .map(|id| Chosen {
+                id: id.to_string(),
+                new: if id.starts_with('n') { 0.5 } else { 0.0 },
+                ..Chosen::default()
+            })
+            .collect();
+        let ids: Vec<String> = spread(&list).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["o1", "n1", "o2", "o3", "n2", "o4"]);
+    }
+
     fn mixes(library: &[Song], recent: &[&str], size: usize) -> Vec<Vec<String>> {
-        recent_artist_mixes(
+        plain(
             library,
             &names(recent),
             &[],
@@ -871,7 +1182,7 @@ mod tests {
                 ..Tuning::default()
             };
             let recent: Vec<String> = (0..4).map(|i| format!("A{i}")).collect();
-            let mixes = recent_artist_mixes_explained(
+            let mixes = explained(
                 &library,
                 &recent,
                 &[],
@@ -939,7 +1250,7 @@ mod tests {
             min_content: 0.0,
             ..Tuning::default()
         };
-        let mix: Vec<String> = recent_artist_mixes_explained(
+        let mix: Vec<String> = explained(
             &library,
             &names(&["Fan"]),
             &[],
@@ -1014,7 +1325,7 @@ mod tests {
             "Los Redonditos de Ricota",
             "Patricio Rey y sus Redonditos de Ricota",
         );
-        let mix = recent_artist_mixes(
+        let mix = plain(
             &library,
             &names(&["Los Redonditos de Ricota"]),
             &[],
@@ -1173,7 +1484,7 @@ mod tests {
     }
 
     fn mixes_with_plays(library: &[Song], recent: &[&str], played: &[Play]) -> Vec<Vec<String>> {
-        recent_artist_mixes(
+        plain(
             library,
             &names(recent),
             played,
@@ -1325,7 +1636,7 @@ mod tests {
     }
 
     fn mixes_enriched(library: &[Song], recent: &[&str], known: &Enrichment) -> Vec<Vec<String>> {
-        recent_artist_mixes(
+        plain(
             library,
             &names(recent),
             &[],
@@ -1443,7 +1754,7 @@ mod tests {
             library.push(song(&format!("a{i}"), "Band A", &["Rock"], &[]));
             library.push(song(&format!("t{i}"), "Tagged", &["Rock"], &[]));
         }
-        let explained = recent_artist_mixes_explained(
+        let explained = explained(
             &library,
             &names(&["Band A"]),
             &[],
@@ -1472,7 +1783,7 @@ mod tests {
             library.push(folk);
         }
         let run = |tuning: Tuning, recent: &[&str]| {
-            recent_artist_mixes_explained(
+            explained(
                 &library,
                 &names(recent),
                 &[],
@@ -1521,7 +1832,7 @@ mod tests {
             library.push(song(&format!("J1-{i}"), "J1", &["Jazz"], &[]));
         }
         let run = |max_mixes: usize| {
-            recent_artist_mixes_explained(
+            explained(
                 &library,
                 &names(&["R1", "Chopin", "J1"]),
                 &[],

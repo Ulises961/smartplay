@@ -46,6 +46,9 @@ pub struct Report {
     pub coverage: f64,
     /// The share of the songs of the mixes that are of the artist with most songs in them.
     pub top_artist_share: f64,
+    /// The songs that count as new on the day (see `mix::newness`), and how many of them are in a playlist of either kind.
+    pub new_songs: usize,
+    pub new_in_mixes: usize,
 }
 
 /// How a mix holds together.
@@ -135,6 +138,8 @@ pub struct Input<'a> {
     pub moods: &'a [Mood],
     /// The year it is.
     pub year: u16,
+    /// The day it is, in days since the epoch: the day the mixes are made for.
+    pub day: i64,
 }
 
 /// The mixes for `input`, and the check against the last `holdout_days` of its history.
@@ -149,6 +154,7 @@ pub fn evaluate(input: &Input, size: usize, holdout_days: i64) -> Report {
         tuning,
         moods,
         year,
+        day,
     } = *input;
     let index = Index::new(library);
     let name_of: HashMap<&str, String> = library
@@ -157,12 +163,38 @@ pub fn evaluate(input: &Input, size: usize, holdout_days: i64) -> Report {
         .collect();
 
     let seeds = plays::seed_artists(played, baseline, recent, mix::held_artists(library));
-    let explained = mix::recent_artist_mixes_explained(
-        library, &seeds, played, decisions, enrichment, size, &tuning,
-    );
+    let context = mix::Context {
+        played,
+        decisions,
+        enrichment,
+        day,
+    };
+    let explained = mix::recent_artist_mixes(library, &seeds, &context, size, &tuning);
     let mixes: Vec<Vec<String>> = explained
         .iter()
         .map(|m| m.iter().map(|c| c.id.clone()).collect())
+        .collect();
+
+    let mood_mixes = moods::mood_mixes(
+        library,
+        moods,
+        &moods::Context {
+            heard: &plays::artist_counts(played, baseline),
+            decisions,
+            enrichment,
+            year,
+            day,
+        },
+        size,
+        &tuning,
+    );
+    // The new songs that reach a playlist, of either kind, each counted once.
+    let new_in_mixes: HashSet<&str> = explained
+        .iter()
+        .flatten()
+        .chain(mood_mixes.iter().flat_map(|(_, list)| list))
+        .filter(|c| c.new > 0.0)
+        .map(|c| c.id.as_str())
         .collect();
 
     let in_mixes: HashSet<&str> = mixes.iter().flatten().map(String::as_str).collect();
@@ -219,21 +251,15 @@ pub fn evaluate(input: &Input, size: usize, holdout_days: i64) -> Report {
                 mix::artist_mix_playlist(library, m, &moods)
             })
             .collect(),
-        mood_mixes: moods::mood_mixes(
-            library,
-            moods,
-            &moods::Context {
-                heard: &plays::artist_counts(played, baseline),
-                decisions,
-                enrichment,
-                year,
-            },
-            size,
-            &tuning,
-        )
-        .into_iter()
-        .map(|(name, chosen)| (playlist_name(&name), lines(&chosen, &name_of, mood_why)))
-        .collect(),
+        new_songs: mix::newness(library, day, &tuning)
+            .iter()
+            .filter(|&&lift| lift > 0.0)
+            .count(),
+        new_in_mixes: new_in_mixes.len(),
+        mood_mixes: mood_mixes
+            .iter()
+            .map(|(name, chosen)| (playlist_name(name), lines(chosen, &name_of, mood_why)))
+            .collect(),
         holdout: None,
         holdout_without_enrichment: None,
     };
@@ -264,15 +290,14 @@ fn holdout(input: &Input, enrichment: &Enrichment, size: usize, days: i64) -> Op
         return None;
     }
     let seeds = plays::seed_artists(before, baseline, &[], mix::held_artists(library));
-    let mixes = mix::recent_artist_mixes_explained(
-        library,
-        &seeds,
-        before,
+    // The mixes as they were on the day of the cut: what was new then is judged against it.
+    let context = mix::Context {
+        played: before,
         decisions,
         enrichment,
-        size,
-        &input.tuning,
-    );
+        day: (latest - days * DAY).div_euclid(DAY),
+    };
+    let mixes = mix::recent_artist_mixes(library, &seeds, &context, size, &input.tuning);
     let mixes: Vec<Vec<String>> = mixes
         .into_iter()
         .map(|m| m.into_iter().map(|c| c.id).collect())
@@ -320,7 +345,7 @@ fn lines(
 
 /// The reason a song is in a mix, for its line: an artist played lately, or the parts of a similar song's score.
 fn why(song: &mix::Chosen) -> String {
-    if song.base {
+    let reason = if song.base {
         "played lately".to_string()
     } else {
         format!(
@@ -330,12 +355,22 @@ fn why(song: &mix::Chosen) -> String {
             song.close,
             song.tags + song.together + 0.5 * song.close
         )
-    }
+    };
+    reason + &new_why(song)
 }
 
 /// The reason a song is in a mood's mix: how much of the recipe it has.
 fn mood_why(song: &mix::Chosen) -> String {
-    format!("fits {:.2}", song.tags)
+    format!("fits {:.2}", song.tags) + &new_why(song)
+}
+
+/// What being new added to a song's score, when it is new.
+fn new_why(song: &mix::Chosen) -> String {
+    if song.new > 0.0 {
+        format!("; new, x{:.2}", 1.0 + song.new)
+    } else {
+        String::new()
+    }
 }
 
 fn ratio(part: usize, whole: usize) -> f64 {
@@ -398,6 +433,11 @@ impl Report {
             "\ncoverage: {:.1}% of the library is in the mixes; the artist with most has {:.0}% of their songs",
             100.0 * self.coverage,
             100.0 * self.top_artist_share
+        );
+        let _ = writeln!(
+            out,
+            "new songs: {} count as new, {} of them are in a playlist",
+            self.new_songs, self.new_in_mixes
         );
         match &self.holdout {
             Some(h) => {
@@ -489,6 +529,7 @@ mod tests {
                 tuning: Tuning::default(),
                 moods: &moods::defaults(),
                 year: 2026,
+                day: 20_788,
             },
             10,
             14,

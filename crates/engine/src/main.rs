@@ -366,6 +366,11 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// The day it is by the clock (UTC), in days since the epoch: what the mixes judge new songs against.
+fn today() -> i64 {
+    (now() / 86_400) as i64
+}
+
 /// The year it is by the clock, near enough: the moods that look at the years of songs do not need the day.
 fn current_year() -> u16 {
     (1970 + now() / 31_556_952) as u16
@@ -446,7 +451,7 @@ fn main() {
              smartplay-engine enrich SERVER USER [--limit N] [--data DIR]   (the key is in SMARTPLAY_LASTFM_KEY)\n       \
              smartplay-engine import-lastfm SERVER USER --lastfm-user NAME [--pages N] [--data DIR]\n       \
              smartplay-engine moods [--data DIR]   (the moods in use, as JSON; put your own in DIR/moods.json)\n       \
-             smartplay-engine eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--data DIR]\n       \
+             smartplay-engine eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--new-boost X] [--new-days N] [--data DIR]\n       \
              smartplay-engine import SERVER USER FILE [--source NAME] [--data DIR] | purge SERVER USER [--data DIR]"
         ),
     }
@@ -638,7 +643,7 @@ fn eval_command(store: Store, args: &[String]) {
     let words = positional(args);
     let [server, user] = words.as_slice() else {
         return eprintln!(
-            "usage: eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N]"
+            "usage: eval SERVER USER [--size N] [--holdout-days N] [--base-share X] [--min-fit X] [--min-content X] [--min-aligned X] [--max-share X] [--max-mixes N] [--new-boost X] [--new-days N]"
         );
     };
     // What the engine uses (tuning.json), then what the options try instead.
@@ -651,6 +656,9 @@ fn eval_command(store: Store, args: &[String]) {
             min_content: share("--min-content", base.min_content),
             max_artist_share: share("--max-share", base.max_artist_share),
             max_mixes: number("--max-mixes", base.max_mixes as i64).max(1) as usize,
+            new_boost: share("--new-boost", base.new_boost),
+            new_days: number("--new-days", i64::from(base.new_days)).clamp(1, i64::from(u32::MAX))
+                as u32,
         }
     };
     if let Err(e) = tuning.check() {
@@ -676,6 +684,7 @@ fn eval_command(store: Store, args: &[String]) {
             tuning,
             moods: &moods,
             year: current_year(),
+            day: today(),
         },
         number("--size", MIX_SIZE as i64) as usize,
         number("--holdout-days", 14),
@@ -926,12 +935,15 @@ fn route(store: &Store, url: &str, body: &str, bearer: Option<String>) -> (u16, 
                     let enrichment = store.lastfm().known;
                     let moods = or_defaults(store.moods(), moods::defaults());
                     let mood_names: Vec<&str> = moods.iter().map(|m| m.name.as_str()).collect();
-                    let mut mixes: Vec<Mix> = mix::recent_artist_mixes_explained(
+                    let mut mixes: Vec<Mix> = mix::recent_artist_mixes(
                         &copy.songs,
                         &recent,
-                        &played,
-                        &decisions,
-                        &enrichment,
+                        &mix::Context {
+                            played: &played,
+                            decisions: &decisions,
+                            enrichment: &enrichment,
+                            day: today(),
+                        },
                         MIX_SIZE,
                         &tuning,
                     )
@@ -950,6 +962,7 @@ fn route(store: &Store, url: &str, body: &str, bearer: Option<String>) -> (u16, 
                                 decisions: &decisions,
                                 enrichment: &enrichment,
                                 year: current_year(),
+                                day: today(),
                             },
                             MIX_SIZE,
                             &tuning,

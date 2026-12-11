@@ -65,6 +65,14 @@ mix. A song only gets in if it fits well enough, so a mix may be shorter than 50
 A mix is named after its artists, so when the artists played lately change, a new playlist appears and the old one stays as it
 was: delete the ones you do not want.
 
+The artists a mix starts from are artists the library holds: plays of artists it has no songs of (listening imported from
+another service) still say who is heard together, but they never take a mix's place.
+
+Songs added to the library in the last 90 days are lifted in both kinds of playlist: a song added today counts double, and
+the lift fades to nothing over the 90 days. It only puts a new song ahead of old ones that fit as well. A new song that does
+not fit the mix or the mood still stays out. The new songs a playlist gets are spread through it, not put first. When more
+than half of the library was added in those days (a first scan, a move to another server), nothing counts as new.
+
 ## Tuning
 
 What decides the mixes of artists can be tuned in `tuning.json` in the engine's data folder. Every field is optional, it is
@@ -78,13 +86,16 @@ read on each run, and a value that is not valid is reported and the defaults sta
 | `min_aligned` | 0.4 | How well two groups of recent artists must fit to share a mix. |
 | `max_artist_share` | 0.2 | The share of a mix one artist may take while others can fill it. |
 | `max_mixes` | 3 | The most mixes of artists. |
+| `new_boost` | 1.0 | How much a song added today is lifted, in mixes and moods (its score times one plus this); 0 turns it off. |
+| `new_days` | 90 | How many days a song counts as new; the lift fades to nothing over them. |
 
 ## `eval`
 
 `eval` prints what each mix and mood would be, with the reason of every song, how well the artists of each mix fit, and how
 well the mixes would have predicted the last days of plays. Nothing is changed. It takes the tuning names as options
-(`--base-share 0.5`, `--min-fit`, `--min-content`, `--min-aligned`, `--max-share`, `--max-mixes`, and `--size`,
-`--holdout-days`) to try a value before you write it in `tuning.json`:
+(`--base-share 0.5`, `--min-fit`, `--min-content`, `--min-aligned`, `--max-share`, `--max-mixes`, `--new-boost`,
+`--new-days`, and `--size`, `--holdout-days`) to try a value before you write it in `tuning.json`. It also says how many
+songs count as new and how many of them reach a playlist:
 
 ```bash
 docker exec smartplay-engine smartplay-engine eval default USER_NAME --data /state
