@@ -231,7 +231,7 @@ pub struct Tally {
 }
 
 /// The main artist of a play: the first one credited.
-fn main_artist(play: &Play) -> Option<&str> {
+pub(crate) fn main_artist(play: &Play) -> Option<&str> {
     play.artists
         .iter()
         .map(|a| a.trim())

@@ -73,6 +73,12 @@ the lift fades to nothing over the 90 days. It only puts a new song ahead of old
 not fit the mix or the mood still stays out. The new songs a playlist gets are spread through it, not put first. When more
 than half of the library was added in those days (a first scan, a move to another server), nothing counts as new.
 
+A song's own plays tell it apart from the other songs of its artist: each play lifts it a little (one play today x1.2, five
+x1.5) and each skip lowers it (one skip today /1.5), and both count half after 60 days, a quarter after 120. A skip never
+rules a song out, and playing a song again and again is not held against it. The years the files carry weigh a little:
+artists whose songs are years apart fit less well (up to 30% less at 20 years), and in a mix, a similar song from far
+from its artists' years comes later. Files often carry a reissue's year, so the weight is kept small.
+
 Every playlist is drawn again each day: the songs that fit are drawn by chance, a song that fits better more often, with the
 date as the seed, so a list stays the same all day and changes the next. A mood keeps its songs best first; a mix keeps two
 songs of one artist apart whenever another artist's song is left to put between them.

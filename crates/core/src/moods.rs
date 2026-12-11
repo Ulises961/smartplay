@@ -19,9 +19,11 @@ use serde::{Deserialize, Serialize};
 use crate::enrich::Enrichment;
 use crate::identity::Decisions;
 use crate::mix::{
-    apart, newness, pick, song_key, spread, Basis, Candidate, Chosen, Draw, Tuning, MIN_MIX_SONGS,
+    apart, newness, pick, song_affinity, song_key, spread, Basis, Candidate, Chosen, Draw, Tuning,
+    MIN_MIX_SONGS,
 };
 use crate::normalize::{fold, work_title};
+use crate::plays::Play;
 use crate::taste::Song;
 
 /// What the artists a user plays more add to the fit of their songs, at most: the fit says what belongs in the mood, this
@@ -249,6 +251,8 @@ impl Popularity {
 pub struct Context<'a> {
     /// How many times each artist was played (see `plays::artist_counts`).
     pub heard: &'a BTreeMap<String, usize>,
+    /// The user's plays, in time order: a song's own plays lift it and its skips lower it (see `mix::song_affinity`).
+    pub played: &'a [Play],
     pub decisions: &'a Decisions,
     pub enrichment: &'a Enrichment,
     /// The current year.
@@ -270,6 +274,7 @@ pub fn mood_mixes(
 ) -> Vec<(String, Vec<Chosen>)> {
     let Context {
         heard,
+        played: plays,
         decisions,
         enrichment,
         year,
@@ -308,6 +313,7 @@ pub fn mood_mixes(
     // A song added lately is lifted among the songs that fit, as in the mixes of artists: without it the songs of the
     // artists played most would always lead, and what was added since would stay below them.
     let new = newness(library, day, tuning);
+    let liked = song_affinity(library, &artists, plays, day, &|name| basis.artist(name));
     let draw = Draw {
         day,
         variety: tuning.variety,
@@ -320,12 +326,13 @@ pub fn mood_mixes(
         let first_year = m.years_back.map(|n| year.saturating_sub(n - 1));
         let mut seen = std::collections::BTreeSet::new();
         let mut candidates = vec![];
-        for ((((song, a), tags), played), &new) in library
+        for (((((song, a), tags), played), &new), &liked) in library
             .iter()
             .zip(&artists)
             .zip(&basis.tags)
             .zip(&popularity.place)
             .zip(&new)
+            .zip(&liked)
         {
             if !seen.insert(song.id.as_str()) {
                 continue;
@@ -366,6 +373,8 @@ pub fn mood_mixes(
                     together: 0.0,
                     close: 0.0,
                     new,
+                    liked,
+                    era: 0.0,
                     artist: None,
                 },
                 artist: *a,
@@ -373,7 +382,8 @@ pub fn mood_mixes(
                 score: (fit
                     + FAMILIARITY_WEIGHT * familiarity(*a)
                     + m.min_popularity.and(*played).unwrap_or(0.0))
-                    * (1.0 + new),
+                    * (1.0 + new)
+                    * (1.0 + liked),
             });
         }
         // The day's draw says which songs are in; they are then put best first, as the title of a mood promises.
@@ -440,6 +450,7 @@ mod tests {
         let (decisions, enrichment) = NONE.get_or_init(Default::default);
         Context {
             heard,
+            played: &[],
             decisions,
             enrichment,
             year: 2026,
@@ -549,6 +560,7 @@ mod tests {
             &defaults(),
             &Context {
                 heard: &heard,
+                played: &[],
                 decisions: &decisions,
                 enrichment: &enrichment,
                 year: 2026,

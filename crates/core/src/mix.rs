@@ -270,6 +270,9 @@ pub fn recent_artist_mixes(
         .map(|s| (s, artist(&s.artist).filter(|_| !s.artist.trim().is_empty())))
         .collect();
     let profiles = basis.profiles(&songs, &recent_artists);
+    let years = artist_years(&songs);
+    let song_artists: Vec<Option<usize>> = songs.iter().map(|(_, a)| *a).collect();
+    let liked = song_affinity(library, &song_artists, played, day, &artist);
 
     let affinity = affinities(
         &recent_artists,
@@ -278,6 +281,7 @@ pub fn recent_artist_mixes(
         clusters,
         enrichment,
         &artist,
+        &years,
     );
     let minimum = MIN_MIX_SONGS.min(size);
     let cap = ((size as f64 * tuning.max_artist_share).ceil() as usize).max(1);
@@ -298,10 +302,15 @@ pub fn recent_artist_mixes(
         let together = co_listening(sittings, &group);
         let close = close_artists(&group, clusters, enrichment, &artist);
         let rank = |a: usize| recent_artists.iter().position(|&r| r == a).unwrap_or(0);
+        // The middle of the years of the group's artists, for how far a similar song is from them in time.
+        let group_years: Vec<f64> = group.iter().filter_map(|a| years.get(a).copied()).collect();
+        let group_year = (!group_years.is_empty())
+            .then(|| group_years.iter().sum::<f64>() / group_years.len() as f64);
 
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let (mut base, mut similar) = (vec![], vec![]);
-        for (((song, a), song_tags), &new) in songs.iter().zip(tags).zip(&new) {
+        for ((((song, a), song_tags), &new), &liked) in songs.iter().zip(tags).zip(&new).zip(&liked)
+        {
             if used.contains(song.id.as_str()) || !seen.insert(song.id.as_str()) {
                 continue;
             }
@@ -311,12 +320,14 @@ pub fn recent_artist_mixes(
                         id: song.id.clone(),
                         base: true,
                         new,
+                        liked,
                         ..Chosen::default()
                     },
                     artist: Some(*a),
                     song: song_key(song),
-                    // Between 1 and 2: the latest artist leads, but not by so much that it crowds the others out.
-                    score: (1.0 + 1.0 / (1 + rank(*a)) as f64) * (1.0 + new),
+                    // Between 1 and 2: the latest artist leads, but not by so much that it crowds the others out. The
+                    // user's plays of the song itself then tell its songs apart.
+                    score: (1.0 + 1.0 / (1 + rank(*a)) as f64) * (1.0 + new) * (1.0 + liked),
                 }),
                 Some(a) if recent_artists.contains(a) => {}
                 _ => {
@@ -326,9 +337,10 @@ pub fn recent_artist_mixes(
                     let score = by_tags + CO_LISTENING_WEIGHT * heard + SIMILAR_WEIGHT * named;
                     let content = by_tags + SIMILAR_WEIGHT * named;
                     let content_known = !song_tags.is_empty() || named > 0.0;
-                    // Whether a song fits is judged before it is lifted for being new.
+                    // Whether a song fits is judged before it is lifted for being new or played, or lowered for its year.
                     if score >= tuning.min_fit && (!content_known || content >= tuning.min_content)
                     {
+                        let era = era_gap(song.year.filter(|&y| y > 0).map(f64::from), group_year);
                         similar.push(Candidate {
                             chosen: Chosen {
                                 id: song.id.clone(),
@@ -337,11 +349,13 @@ pub fn recent_artist_mixes(
                                 together: heard,
                                 close: named,
                                 new,
+                                liked,
+                                era,
                                 artist: None, // set when picked
                             },
                             artist: *a,
                             song: song_key(song),
-                            score: score * (1.0 + new),
+                            score: score * (1.0 + new) * (1.0 + liked) * (1.0 - era),
                         });
                     }
                 }
@@ -406,6 +420,12 @@ pub struct Chosen {
     /// How much being added to the library lately lifted it (see [`newness`]): its score was multiplied by one plus this.
     /// 0 for a song that is not new.
     pub new: f64,
+    /// How the user's own plays of the song changed its score (see `song_affinity`): multiplied by one plus this, so above 0
+    /// for a song played and below for one skipped.
+    pub liked: f64,
+    /// How much the years between a similar song and the mix's artists lowered its score (see `era_gap`): multiplied by one
+    /// less this. 0 for a song of the base, or when a year is unknown.
+    pub era: f64,
     /// Who the song is by, as the library's artists are told apart: what keeps two songs of one artist apart in the list.
     pub(crate) artist: Option<usize>,
 }
@@ -605,6 +625,7 @@ pub fn mix_fit(
         &basis.clusters,
         enrichment,
         &|name| basis.artist(name),
+        &artist_years(&songs),
     );
     Some(affinity.values().sum::<f64>() / (artists.len() * (artists.len() - 1) / 2) as f64)
 }
@@ -721,9 +742,96 @@ fn cosine_profiles(a: &Profile, b: &Profile) -> f64 {
     }
 }
 
+/// Plays of a song this many days ago count half as much as plays today, and so on: what was played a year ago says little
+/// of what a user wants now.
+const PLAYS_HALF_LIFE_DAYS: f64 = 60.0;
+/// How much a song's own plays lift it: its score is multiplied by one plus this times the log of one plus its faded plays
+/// (one play today: x1.2; five: x1.5; twenty: x1.9).
+const PLAYED_WEIGHT: f64 = 0.3;
+/// How much a song's skips lower it: its score is divided by one plus this times its faded skips (one skip today: /1.5).
+/// Soft, and it fades: a song skipped once is not banned.
+const SKIP_WEIGHT: f64 = 0.5;
+
+/// What the user's own plays say of each song of `library` on `day`, in its order: how much its score is lifted (above 0)
+/// or lowered (below 0, down to almost -1), as a factor less one. `artists` is the artist of each song as the library's
+/// artists are told apart, and `artist_of` finds one by name.
+///
+/// A play is of a song when it names its id, or else its artist (by identity) and its title; versions of a song are other
+/// songs. A play that ended in a skip lowers the song, any other play lifts it, and both fade with age (see
+/// [`PLAYS_HALF_LIFE_DAYS`]). Playing a song again and again is not held against it.
+pub(crate) fn song_affinity(
+    library: &[Song],
+    artists: &[Option<usize>],
+    played: &[Play],
+    day: i64,
+    artist_of: &dyn Fn(&str) -> Option<usize>,
+) -> Vec<f64> {
+    if played.is_empty() {
+        return vec![0.0; library.len()];
+    }
+    let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_name: BTreeMap<(usize, String), usize> = BTreeMap::new();
+    for (i, (song, a)) in library.iter().zip(artists).enumerate() {
+        by_id.entry(song.id.as_str()).or_insert(i);
+        if let Some(a) = a {
+            by_name.entry((*a, fold(&song.title))).or_insert(i);
+        }
+    }
+    let (mut heard, mut skipped) = (vec![0.0; library.len()], vec![0.0; library.len()]);
+    for play in played {
+        let found = by_id.get(play.song.as_str()).copied().or_else(|| {
+            let a = plays::main_artist(play).and_then(artist_of)?;
+            by_name.get(&(a, fold(&play.title))).copied()
+        });
+        let Some(i) = found else { continue };
+        let age = (day - play.at.div_euclid(86_400)).max(0) as f64;
+        let weight = 0.5f64.powf(age / PLAYS_HALF_LIFE_DAYS);
+        if play.ended() == Some(plays::Ended::Skip) {
+            skipped[i] += weight;
+        } else {
+            heard[i] += weight;
+        }
+    }
+    heard
+        .into_iter()
+        .zip(skipped)
+        .map(|(h, s)| (1.0 + PLAYED_WEIGHT * (1.0 + h).ln()) / (1.0 + SKIP_WEIGHT * s) - 1.0)
+        .collect()
+}
+
+/// How much years apart lower the fit of two artists, or of a song and a mix: by this share at most, reached at
+/// [`YEAR_SPAN`] years apart. The years are the ones the files carry (often a reissue's), so they only weigh a little.
+const YEAR_WEIGHT: f64 = 0.3;
+const YEAR_SPAN: f64 = 20.0;
+
+/// How much `a` and `b` years apart lower a fit: 0 when either is unknown or they are the same year, up to `YEAR_WEIGHT`.
+fn era_gap(a: Option<f64>, b: Option<f64>) -> f64 {
+    match (a, b) {
+        (Some(a), Some(b)) => YEAR_WEIGHT * ((a - b).abs() / YEAR_SPAN).min(1.0),
+        _ => 0.0,
+    }
+}
+
+/// The middle year of each artist's songs that carry one.
+fn artist_years(songs: &[(&Song, Option<usize>)]) -> BTreeMap<usize, f64> {
+    let mut years: BTreeMap<usize, Vec<u16>> = BTreeMap::new();
+    for (song, a) in songs {
+        if let (Some(a), Some(y)) = (a, song.year.filter(|&y| y > 0)) {
+            years.entry(*a).or_default().push(y);
+        }
+    }
+    years
+        .into_iter()
+        .map(|(a, mut ys)| {
+            ys.sort_unstable();
+            (a, f64::from(ys[ys.len() / 2]))
+        })
+        .collect()
+}
+
 /// How well each pair of recent artists fits, between 0 and about 2: the cosine of their tags, plus what the sittings say
-/// (as for the songs, see [`co_listening`]), plus what outside services say, half as much. The pair is keyed with the
-/// smaller id first.
+/// (as for the songs, see [`co_listening`]), plus what outside services say, half as much, all lowered by how many years
+/// apart their songs are (see [`era_gap`]). The pair is keyed with the smaller id first.
 fn affinities(
     recent: &[usize],
     profiles: &BTreeMap<usize, Profile>,
@@ -731,6 +839,7 @@ fn affinities(
     clusters: &[crate::identity::Cluster],
     enrichment: &Enrichment,
     artist: &dyn Fn(&str) -> Option<usize>,
+    years: &BTreeMap<usize, f64>,
 ) -> BTreeMap<(usize, usize), f64> {
     let empty = Profile::new();
     let profile = |a: &usize| profiles.get(a).unwrap_or(&empty);
@@ -748,7 +857,8 @@ fn affinities(
             let fit = cosine_profiles(profile(&x), profile(&y))
                 + CO_LISTENING_WEIGHT * together.get(&y).copied().unwrap_or(0.0)
                 + SIMILAR_WEIGHT * named;
-            affinity.insert((x.min(y), x.max(y)), fit);
+            let gap = era_gap(years.get(&x).copied(), years.get(&y).copied());
+            affinity.insert((x.min(y), x.max(y)), fit * (1.0 - gap));
         }
     }
     affinity
@@ -1690,6 +1800,147 @@ mod tests {
             artists: vec![artist.into()],
             at,
             ..Play::default()
+        }
+    }
+
+    /// A play on the day `days_ago` days before `TODAY`, of `song` by id or (when `song` is empty) of `title` by `artist`,
+    /// heard in full or skipped.
+    fn play_of(song: &str, artist: &str, title: &str, days_ago: i64, skipped: bool) -> Play {
+        Play {
+            song: song.into(),
+            artists: vec![artist.into()],
+            title: title.into(),
+            at: (TODAY - days_ago) * 86_400 + 3_600,
+            ended: Some(if skipped {
+                plays::Ended::Skip
+            } else {
+                plays::Ended::Full
+            }),
+            ..Play::default()
+        }
+    }
+
+    #[test]
+    fn a_song_played_is_lifted_a_song_skipped_is_lowered_and_both_fade() {
+        let library = vec![
+            song("s1", "Band A", &[], &[]),
+            song("s2", "Band A", &[], &[]),
+            song("s3", "Band A", &[], &[]),
+            song("s4", "Band A", &[], &[]),
+        ];
+        let basis = Basis::new(&library, &[], &Decisions::default(), &Enrichment::default());
+        let artists: Vec<Option<usize>> = library.iter().map(|s| basis.artist(&s.artist)).collect();
+        let liked = |played: &[Play]| {
+            song_affinity(&library, &artists, played, TODAY, &|n| basis.artist(n))
+        };
+        let lifted = liked(&[
+            play_of("s1", "Band A", "", 0, false),
+            // Another source, which names the song by its artist (spelled otherwise) and title.
+            play_of("", "band a", "Song s2", 0, false),
+            play_of("s3", "Band A", "", 0, true),
+            play_of("gone", "Nobody", "Elsewhere", 0, false),
+        ]);
+        assert!((lifted[0] - 0.3 * 2f64.ln()).abs() < 1e-9, "{lifted:?}");
+        assert_eq!(lifted[0], lifted[1]);
+        assert!((lifted[2] - (1.0 / 1.5 - 1.0)).abs() < 1e-9, "{lifted:?}");
+        assert_eq!(lifted[3], 0.0);
+        // Sixty days on, a play counts half: the lift and the drop shrink, and neither turns around.
+        let older = liked(&[
+            play_of("s1", "Band A", "", 60, false),
+            play_of("s3", "Band A", "", 60, true),
+        ]);
+        assert!(older[0] > 0.0 && older[0] < lifted[0]);
+        assert!(older[2] < 0.0 && older[2] > lifted[2]);
+        assert!(liked(&[]).iter().all(|&l| l == 0.0));
+    }
+
+    #[test]
+    fn the_songs_of_an_artist_are_told_apart_by_how_they_were_played() {
+        let library: Vec<Song> = (0..10)
+            .map(|i| song(&format!("a{i}"), "Band A", &["Rock"], &[]))
+            .collect();
+        let played = [
+            play_of("a7", "Band A", "", 1, false),
+            play_of("a7", "Band A", "", 2, false),
+            play_of("a0", "Band A", "", 1, true),
+        ];
+        let mix = &explained(
+            &library,
+            &names(&["Band A"]),
+            &played,
+            &Decisions::default(),
+            &Enrichment::default(),
+            10,
+            &Tuning {
+                max_artist_share: 1.0,
+                ..steady()
+            },
+        )[0];
+        let ids: Vec<&str> = mix.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids[0], "a7", "the one played most first: {ids:?}");
+        assert_eq!(
+            ids.last(),
+            Some(&"a0"),
+            "the one skipped last, and still in: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn artists_far_apart_in_years_fit_less_and_a_song_far_from_the_mix_in_years_comes_later() {
+        assert_eq!(era_gap(Some(1975.0), None), 0.0);
+        assert_eq!(era_gap(Some(1975.0), Some(1975.0)), 0.0);
+        assert!((era_gap(Some(1975.0), Some(1985.0)) - 0.15).abs() < 1e-9);
+        assert_eq!(era_gap(Some(1955.0), Some(2025.0)), YEAR_WEIGHT);
+
+        // Two rock artists with the same tags: one of the seventies, one of the twenties, and one more of the seventies.
+        let with_year = |mut s: Song, y: u16| {
+            s.year = Some(y);
+            s
+        };
+        let mut library = vec![];
+        for i in 0..12 {
+            library.push(with_year(
+                song(&format!("old{i}"), "Old", &["Rock"], &[]),
+                1975,
+            ));
+            library.push(with_year(
+                song(&format!("old2-{i}"), "Old Too", &["Rock"], &[]),
+                1977,
+            ));
+            library.push(with_year(
+                song(&format!("new{i}"), "Young", &["Rock"], &[]),
+                2023,
+            ));
+        }
+        let run = |min_aligned: f64| {
+            explained(
+                &library,
+                &names(&["Old", "Young"]),
+                &[],
+                &Decisions::default(),
+                &Enrichment::default(),
+                20,
+                &Tuning {
+                    min_aligned,
+                    ..steady()
+                },
+            )
+        };
+        // Their tags fit fully (1.0); fifty years apart take 0.3 of it, so a bar of 0.8 keeps them apart.
+        assert_eq!(run(0.6).len(), 1);
+        assert_eq!(run(0.8).len(), 2);
+        // In Old's own mix the similar songs of its own decade come before Young's.
+        let old_mix = &run(0.8)[0];
+        let similar: Vec<&Chosen> = old_mix.iter().filter(|c| !c.base).collect();
+        assert!(similar[0].id.starts_with("old2"), "{similar:?}");
+        // Two years apart lower a song by 0.03; forty-eight, by the most (0.3).
+        for c in similar {
+            let expected = if c.id.starts_with("old2") {
+                0.03
+            } else {
+                YEAR_WEIGHT
+            };
+            assert!((c.era - expected).abs() < 1e-9, "{c:?}");
         }
     }
 
