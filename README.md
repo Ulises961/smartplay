@@ -88,8 +88,8 @@ machine where you run it, in the engine's data folder:
 
 `servers remove NAME` deletes the library copies, decisions, plays, play counts and recent artists of that server's users, and
 `purge SERVER USER` does the same for one user. Nothing leaves the machine except what you send to Last.fm, ListenBrainz or
-MusicBrainz yourself and the plugin's calls to the engine. You, as the operator, are responsible for how you use this software, including informing the
-users of your server.
+MusicBrainz yourself and the plugin's calls to the engine. You, as the operator, are responsible for how you use this
+software, including informing the users of your server. What each command sends, and to whom: [PRIVACY.md](PRIVACY.md).
 
 ## Limits
 
