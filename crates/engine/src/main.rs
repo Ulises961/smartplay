@@ -1311,10 +1311,11 @@ mod tests {
     #[test]
     fn the_moods_get_a_playlist_each_named_after_the_mood_beside_the_mixes_of_artists() {
         let store = paired("moods");
-        let mut library = genre_songs("c", "Classical", 20);
-        library.extend(genre_songs("r", "Rock", 20));
+        // Names apart by more than a typo: `c artist 0` and `r artist 0` would be taken for one artist spelled two ways.
+        let mut library = genre_songs("cello", "Classical", 20);
+        library.extend(genre_songs("rock", "Rock", 20));
         upload(&store, "1@x", &[library]);
-        let lists = playlists(compute_recent(&store, "1@x", &["r artist 0"]));
+        let lists = playlists(compute_recent(&store, "1@x", &["rock artist 0"]));
         assert!(
             lists.contains(&("Classical - Smartplay".to_string(), 20)),
             "{lists:?}"
@@ -1322,7 +1323,7 @@ mod tests {
         assert!(
             lists
                 .iter()
-                .any(|(name, _)| name.ends_with(" - Smartplay") && name.contains("r artist 0")),
+                .any(|(name, _)| name.ends_with(" - Smartplay") && name.contains("rock artist 0")),
             "{lists:?}"
         );
         assert!(

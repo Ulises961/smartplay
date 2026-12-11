@@ -459,18 +459,48 @@ pub fn artist_mix_playlist(library: &[Song], mix: &[Chosen], mood_names: &[&str]
     }
 }
 
-/// The artists a mix is built on, as they name its playlist: `Queen, David Bowie +1`.
+/// The artists a mix is built on, as they name its playlist: `Queen, David Bowie +1`. An artist the library spells two ways
+/// (`Maroon 5` and `Marron 5`) is one artist of the mix and is named once, by the spelling most of its songs in the mix have.
 fn mix_title(library: &[Song], mix: &[Chosen]) -> String {
     let artist_of: BTreeMap<&str, &str> = library
         .iter()
         .map(|s| (s.id.as_str(), s.artist.trim()))
         .collect();
-    let mut seen = BTreeSet::new();
-    let artists: Vec<&str> = mix
+    // Each artist in the order of its first song, with how many songs of the mix carry each of its spellings.
+    let mut order: Vec<String> = vec![];
+    let mut spellings: BTreeMap<String, Vec<(&str, usize)>> = BTreeMap::new();
+    for c in mix.iter().filter(|c| c.base) {
+        let Some(&name) = artist_of.get(c.id.as_str()) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let key = match c.artist {
+            Some(a) => format!("#{a}"),
+            None => fold(name),
+        };
+        let counts = spellings.entry(key.clone()).or_insert_with(|| {
+            order.push(key);
+            vec![]
+        });
+        match counts.iter_mut().find(|(spelling, _)| *spelling == name) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((name, 1)),
+        }
+    }
+    let artists: Vec<&str> = order
         .iter()
-        .filter(|c| c.base)
-        .filter_map(|c| artist_of.get(c.id.as_str()).copied())
-        .filter(|a| !a.is_empty() && seen.insert(fold(a)))
+        .map(|key| {
+            let counts = &spellings[key];
+            // The most used spelling; on a tie, the first met.
+            let most = counts.iter().map(|(_, n)| *n).max().unwrap_or(0);
+            counts
+                .iter()
+                .find(|(_, n)| *n == most)
+                .map(|(s, _)| *s)
+                .unwrap_or("")
+        })
         .collect();
     match artists.as_slice() {
         [] => "Mix".to_string(),
@@ -1153,6 +1183,33 @@ mod tests {
         assert!(
             steady_mix[0].iter().all(|c| !c.id.starts_with('f')),
             "with no variety only the best are taken"
+        );
+    }
+
+    #[test]
+    fn an_artist_spelled_two_ways_is_named_once_by_the_spelling_most_of_its_songs_have() {
+        let library = vec![
+            song("m1", "Marron 5", &["Pop"], &[]),
+            song("m2", "Maroon 5", &["Pop"], &[]),
+            song("m3", "Maroon 5", &["Pop"], &[]),
+            song("t1", "Taylor Swift", &["Pop"], &[]),
+            song("j1", "Jaime Roos", &["Pop"], &[]),
+        ];
+        let base = |id: &str, artist: usize| Chosen {
+            id: id.into(),
+            base: true,
+            artist: Some(artist),
+            ..Chosen::default()
+        };
+        let mix = vec![base("m1", 0), base("t1", 1), base("m2", 0), base("m3", 0)];
+        assert_eq!(
+            artist_mix_playlist(&library, &mix, &[]),
+            "Maroon 5, Taylor Swift - Smartplay"
+        );
+        let mix = [mix, vec![base("j1", 2)]].concat();
+        assert_eq!(
+            artist_mix_playlist(&library, &mix, &[]),
+            "Maroon 5, Taylor Swift +1 - Smartplay"
         );
     }
 
