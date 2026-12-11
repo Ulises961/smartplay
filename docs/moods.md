@@ -73,6 +73,10 @@ the lift fades to nothing over the 90 days. It only puts a new song ahead of old
 not fit the mix or the mood still stays out. The new songs a playlist gets are spread through it, not put first. When more
 than half of the library was added in those days (a first scan, a move to another server), nothing counts as new.
 
+Every playlist is drawn again each day: the songs that fit are drawn by chance, a song that fits better more often, with the
+date as the seed, so a list stays the same all day and changes the next. A mood keeps its songs best first; a mix keeps two
+songs of one artist apart whenever another artist's song is left to put between them.
+
 ## Tuning
 
 What decides the mixes of artists can be tuned in `tuning.json` in the engine's data folder. Every field is optional, it is
@@ -88,6 +92,7 @@ read on each run, and a value that is not valid is reported and the defaults sta
 | `max_mixes` | 3 | The most mixes of artists. |
 | `new_boost` | 1.0 | How much a song added today is lifted, in mixes and moods (its score times one plus this); 0 turns it off. |
 | `new_days` | 90 | How many days a song counts as new; the lift fades to nothing over them. |
+| `variety` | 1.0 | How far each day's list may stray from the best songs: 0 gives the same list every day; 1 draws each song with a chance that follows its score; above 1 the less likely songs get more chances. |
 
 ## `eval`
 

@@ -49,6 +49,8 @@ pub struct Report {
     /// The songs that count as new on the day (see `mix::newness`), and how many of them are in a playlist of either kind.
     pub new_songs: usize,
     pub new_in_mixes: usize,
+    /// The share of the songs of the playlists that were in them the day before.
+    pub kept_from_yesterday: f64,
 }
 
 /// How a mix holds together.
@@ -163,31 +165,45 @@ pub fn evaluate(input: &Input, size: usize, holdout_days: i64) -> Report {
         .collect();
 
     let seeds = plays::seed_artists(played, baseline, recent, mix::held_artists(library));
-    let context = mix::Context {
-        played,
-        decisions,
-        enrichment,
-        day,
-    };
-    let explained = mix::recent_artist_mixes(library, &seeds, &context, size, &tuning);
-    let mixes: Vec<Vec<String>> = explained
-        .iter()
-        .map(|m| m.iter().map(|c| c.id.clone()).collect())
-        .collect();
-
-    let mood_mixes = moods::mood_mixes(
-        library,
-        moods,
-        &moods::Context {
-            heard: &plays::artist_counts(played, baseline),
+    let heard = plays::artist_counts(played, baseline);
+    // Every playlist of both kinds for a day.
+    let lists_on = |day: i64| {
+        let context = mix::Context {
+            played,
+            decisions,
+            enrichment,
+            day,
+        };
+        let mood_context = moods::Context {
+            heard: &heard,
             decisions,
             enrichment,
             year,
             day,
-        },
-        size,
-        &tuning,
-    );
+        };
+        (
+            mix::recent_artist_mixes(library, &seeds, &context, size, &tuning),
+            moods::mood_mixes(library, moods, &mood_context, size, &tuning),
+        )
+    };
+    let (explained, mood_mixes) = lists_on(day);
+    let mixes: Vec<Vec<String>> = explained
+        .iter()
+        .map(|m| m.iter().map(|c| c.id.clone()).collect())
+        .collect();
+    // The share of the songs of today's playlists that were in yesterday's (the same history, the day before).
+    let ids = |artists: &[Vec<mix::Chosen>], moods: &[(String, Vec<mix::Chosen>)]| {
+        artists
+            .iter()
+            .flatten()
+            .chain(moods.iter().flat_map(|(_, list)| list))
+            .map(|c| c.id.clone())
+            .collect::<HashSet<String>>()
+    };
+    let today = ids(&explained, &mood_mixes);
+    let (artists_before, moods_before) = lists_on(day - 1);
+    let yesterday = ids(&artists_before, &moods_before);
+    let kept_from_yesterday = ratio(today.intersection(&yesterday).count(), today.len());
     // The new songs that reach a playlist, of either kind, each counted once.
     let new_in_mixes: HashSet<&str> = explained
         .iter()
@@ -256,6 +272,7 @@ pub fn evaluate(input: &Input, size: usize, holdout_days: i64) -> Report {
             .filter(|&&lift| lift > 0.0)
             .count(),
         new_in_mixes: new_in_mixes.len(),
+        kept_from_yesterday,
         mood_mixes: mood_mixes
             .iter()
             .map(|(name, chosen)| (playlist_name(name), lines(chosen, &name_of, mood_why)))
@@ -438,6 +455,11 @@ impl Report {
             out,
             "new songs: {} count as new, {} of them are in a playlist",
             self.new_songs, self.new_in_mixes
+        );
+        let _ = writeln!(
+            out,
+            "day to day: {:.0}% of the songs of the playlists were in them yesterday",
+            100.0 * self.kept_from_yesterday
         );
         match &self.holdout {
             Some(h) => {

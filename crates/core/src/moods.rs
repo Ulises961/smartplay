@@ -12,14 +12,14 @@
 //! The recipes below are generic. The engine can read others from a file (see [`parse`]), because the tags of a library
 //! are its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::enrich::Enrichment;
 use crate::identity::Decisions;
 use crate::mix::{
-    newness, pick, song_key, spread, Basis, Candidate, Chosen, Tuning, MIN_MIX_SONGS,
+    apart, newness, pick, song_key, spread, Basis, Candidate, Chosen, Draw, Tuning, MIN_MIX_SONGS,
 };
 use crate::normalize::{fold, work_title};
 use crate::taste::Song;
@@ -308,6 +308,10 @@ pub fn mood_mixes(
     // A song added lately is lifted among the songs that fit, as in the mixes of artists: without it the songs of the
     // artists played most would always lead, and what was added since would stay below them.
     let new = newness(library, day, tuning);
+    let draw = Draw {
+        day,
+        variety: tuning.variety,
+    };
 
     let mut mixes = vec![];
     for m in moods {
@@ -362,6 +366,7 @@ pub fn mood_mixes(
                     together: 0.0,
                     close: 0.0,
                     new,
+                    artist: None,
                 },
                 artist: *a,
                 song: song_key(song),
@@ -371,9 +376,16 @@ pub fn mood_mixes(
                     * (1.0 + new),
             });
         }
-        let (list, _) = pick(candidates, size, cap);
+        // The day's draw says which songs are in; they are then put best first, as the title of a mood promises.
+        let drawn: BTreeSet<String> = pick(candidates.clone(), size, cap, draw)
+            .0
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        candidates.retain(|c| drawn.contains(&c.chosen.id));
+        let (list, _) = pick(candidates, size, cap, Draw { day, variety: 0.0 });
         if list.len() >= MIN_MIX_SONGS.min(size) {
-            mixes.push((m.name.trim().to_string(), spread(&list)));
+            mixes.push((m.name.trim().to_string(), apart(spread(&list))));
         }
     }
     mixes
@@ -395,6 +407,34 @@ mod tests {
         }
     }
 
+    /// The default tuning with no daily draw: the best songs, the same every day, which is what most tests look at.
+    fn steady() -> Tuning {
+        Tuning {
+            variety: 0.0,
+            ..Tuning::default()
+        }
+    }
+
+    #[test]
+    fn the_songs_of_a_mood_change_from_day_to_day_and_are_put_best_first() {
+        // 100 songs fit equally, by artists played more and more: the draw picks 20 of them each day.
+        let library = many("c", &["Classical"], None, 100);
+        let heard: BTreeMap<String, usize> = (0..100).map(|i| (format!("c {i}"), i + 1)).collect();
+        let on = |day: i64| {
+            let mut context = context(&heard);
+            context.day = day;
+            let mixes = mood_mixes(&library, &defaults(), &context, 20, &Tuning::default());
+            let (_, list) = mixes.into_iter().find(|(n, _)| n == "Classical").unwrap();
+            list.into_iter().map(|c| c.id).collect::<Vec<String>>()
+        };
+        assert_eq!(on(20_788), on(20_788), "the same all day");
+        assert_ne!(on(20_788), on(20_789), "another list the next day");
+        let today = on(20_788);
+        let mut sorted = today.clone();
+        sorted.sort_by(|a, b| b.cmp(a)); // c99 is by the artist played most
+        assert_eq!(today, sorted, "best first");
+    }
+
     fn context(heard: &BTreeMap<String, usize>) -> Context<'_> {
         static NONE: std::sync::OnceLock<(Decisions, Enrichment)> = std::sync::OnceLock::new();
         let (decisions, enrichment) = NONE.get_or_init(Default::default);
@@ -408,16 +448,10 @@ mod tests {
     }
 
     fn mixes_of(library: &[Song], moods: &[Mood]) -> Vec<(String, Vec<String>)> {
-        mood_mixes(
-            library,
-            moods,
-            &context(&BTreeMap::new()),
-            50,
-            &Tuning::default(),
-        )
-        .into_iter()
-        .map(|(name, list)| (name, list.into_iter().map(|c| c.id).collect()))
-        .collect()
+        mood_mixes(library, moods, &context(&BTreeMap::new()), 50, &steady())
+            .into_iter()
+            .map(|(name, list)| (name, list.into_iter().map(|c| c.id).collect()))
+            .collect()
     }
 
     /// `n` songs of `genres`, by `n` artists (so that no artist share holds the mix short).
@@ -521,7 +555,7 @@ mod tests {
                 day: 20_788,
             },
             50,
-            &Tuning::default(),
+            &steady(),
         );
         let (_, hits) = mixes.iter().find(|(n, _)| n == "Hits").unwrap();
         let ids: Vec<&str> = hits.iter().map(|c| c.id.as_str()).collect();
@@ -564,13 +598,7 @@ mod tests {
     fn the_artists_played_more_come_first_among_songs_that_fit_equally() {
         let library = many("c", &["Classical"], None, 30);
         let heard: BTreeMap<String, usize> = [("c 17".to_string(), 50)].into();
-        let mixes = mood_mixes(
-            &library,
-            &defaults(),
-            &context(&heard),
-            5,
-            &Tuning::default(),
-        );
+        let mixes = mood_mixes(&library, &defaults(), &context(&heard), 5, &steady());
         let (_, classical) = mixes.iter().find(|(n, _)| n == "Classical").unwrap();
         assert_eq!(classical[0].id, "c17");
     }
@@ -593,10 +621,10 @@ mod tests {
         };
         let off = Tuning {
             new_boost: 0.0,
-            ..Tuning::default()
+            ..steady()
         };
         assert!(!classical(&off).contains(&"c03".to_string()));
-        let lifted = classical(&Tuning::default());
+        let lifted = classical(&steady());
         assert_eq!(
             lifted.iter().position(|id| id == "c03"),
             Some(5),

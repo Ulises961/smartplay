@@ -22,7 +22,9 @@ Each user you grant finds these in any Subsonic client, rewritten in place withi
 | `Focus - Smartplay`<br>`Classical - Smartplay`<br>`Active - Smartplay`<br>`Hits - Smartplay` | One per mood: the songs that fit the recipe and nothing else, the artists they play more first. |
 
 An artist counts once however the library spells the name, no artist plays out a whole playlist, and a mix is left short
-rather than filled with weak matches. smartplay writes only the playlists it names and touches no other.
+rather than filled with weak matches. The mixes and moods are drawn again each day (the same list all day), songs added to
+the library lately are lifted and spread through them, and two songs of one artist are kept apart. smartplay writes only
+the playlists it names and touches no other.
 
 ## How it works
 
