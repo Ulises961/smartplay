@@ -9,7 +9,7 @@ your own machine. A Navidrome plugin and a small engine that runs beside it.
   sound close to them. They work for a user who has starred nothing.
 - **Moods you can change**: `Focus`, `Classical`, `Active` and `Hits` out of the box, and your own recipes in a file.
 - **Every song says why it is there**: `eval` prints the reason of each one. No black box.
-- **Private**: no accounts, no telemetry, nothing leaves your machine unless you ask Last.fm yourself.
+- **Private**: no accounts, no telemetry, nothing leaves your machine unless you ask Last.fm or ListenBrainz yourself.
 
 ## What you get
 
@@ -65,6 +65,8 @@ image `ghcr.io/ulises961/smartplay-engine`. [deploy/README.md](deploy/README.md)
   [docs/engine.md](docs/engine.md#artist-names).
 - **Last.fm (optional)**: tags, close artists and play counts make the mixes better and give `Hits` its ranking. You run it
   yourself with your own key: [docs/engine.md](docs/engine.md#lastfm-optional).
+- **Listening elsewhere (optional)**: bring in the plays a ListenBrainz account holds, the whole history from its export or
+  what came since on a timer: [docs/engine.md](docs/engine.md#listenbrainz-optional).
 
 ## Privacy
 
@@ -81,8 +83,8 @@ machine where you run it, in the engine's data folder:
   user, `enrichment-lastfm.json`: delete the file to remove them.
 
 `servers remove NAME` deletes the library copies, decisions, plays, play counts and recent artists of that server's users, and
-`purge SERVER USER` does the same for one user. Nothing leaves the machine except what you send to Last.fm yourself and the
-plugin's calls to the engine. You, as the operator, are responsible for how you use this software, including informing the
+`purge SERVER USER` does the same for one user. Nothing leaves the machine except what you send to Last.fm or ListenBrainz
+yourself and the plugin's calls to the engine. You, as the operator, are responsible for how you use this software, including informing the
 users of your server.
 
 ## Limits

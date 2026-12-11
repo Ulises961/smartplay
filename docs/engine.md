@@ -60,6 +60,29 @@ What Last.fm gives is Last.fm's, and its [API terms](https://www.last.fm/api/tos
 credit to Last.fm. smartplay stores the tags, close artists and most played tracks for the artists of your own library, a
 small part of the 100 MB the terms allow.
 
+## ListenBrainz (optional)
+
+Plays heard elsewhere (another server, a phone, a streaming service whose player sends its listens to ListenBrainz) can come
+in from a ListenBrainz account. Like the Last.fm commands, it is run by the operator and never on its own:
+
+```bash
+smartplay-engine import-listenbrainz SERVER USER --export DIR              # the whole history, no network
+SMARTPLAY_CONTACT=you@example.org \
+smartplay-engine import-listenbrainz SERVER USER --listenbrainz-user NAME  # what came since the last listen kept
+```
+
+- `--export DIR` reads the archive ListenBrainz's export gives (ask for it in your ListenBrainz settings, download it and
+  unzip it into `DIR`). It is read from disk: nothing is sent. Use it for the whole history: ListenBrainz asks clients not to
+  walk a whole history through its API.
+- `--listenbrainz-user NAME` asks the ListenBrainz API for the listens after the newest one already kept from ListenBrainz (the
+  last 30 days the first time, or `--days N`), at most one request a second. It sends the ListenBrainz user name and nothing
+  of the library. ListenBrainz requires every client to name a contact in its User-Agent: set `SMARTPLAY_CONTACT` to a URL or
+  an email of yours for the one command; it is sent to ListenBrainz and kept nowhere.
+
+Run the second one on a timer (cron, a systemd timer) to keep the history current. A listen that says how long the track is and
+how much of it was played tells a skip from a play; the others count as plays. Songs the server does not hold still count:
+they say who is heard together, but they never start a mix.
+
 ## Using a playlist as a source for a smart playlist
 
 `smartplay` is an ordinary playlist, so Navidrome's smart playlists can use it as their source with `inPlaylist`, for example to
