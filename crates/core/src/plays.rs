@@ -279,15 +279,20 @@ impl Counts {
 /// `log` told after it. When fewer than [`LATELY_TOP`] artists were played lately, the artists of the albums the server
 /// lists as recent (`recent_albums`, most recent first) fill the places: they cover the time before the engine was told
 /// about plays.
+///
+/// Only artists `held` says the library holds are chosen: a mix can only be made of the server's songs, so an artist heard
+/// elsewhere (a play imported from another service) whose songs the server lacks would take a place and give nothing. The
+/// plays of such artists still count for what was heard together.
 pub fn seed_artists(
     log: &[Play],
     baseline: Option<&Baseline>,
     recent_albums: &[String],
+    held: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     let mut seeds: Vec<String> = vec![];
     let mut seen = HashSet::new();
     let mut take = |name: String, seeds: &mut Vec<String>| {
-        if seen.insert(fold(&name)) {
+        if held(&name) && seen.insert(fold(&name)) {
             seeds.push(name);
         }
     };
@@ -299,7 +304,10 @@ pub fn seed_artists(
             lately.add(artist, 1, p.at);
         }
     }
-    for name in lately.ranked().into_iter().take(LATELY_TOP) {
+    for name in lately.ranked() {
+        if seeds.len() >= LATELY_TOP {
+            break;
+        }
         take(name, &mut seeds);
     }
     for name in recent_albums {
@@ -568,6 +576,11 @@ mod tests {
 
     const DAY: i64 = 24 * 3600;
 
+    /// A library that holds every artist.
+    fn any(_: &str) -> bool {
+        true
+    }
+
     /// `plays` as (artist, day) pairs, played in that order.
     fn days(plays: &[(&str, i64)]) -> Vec<Play> {
         plays
@@ -605,7 +618,7 @@ mod tests {
             ("A", 16),
         ]);
         // B three times, A twice, then C and D once each: D was played last.
-        assert_eq!(seed_artists(&log, None, &[])[..3], ["B", "A", "D"]);
+        assert_eq!(seed_artists(&log, None, &[], any)[..3], ["B", "A", "D"]);
     }
 
     #[test]
@@ -619,7 +632,7 @@ mod tests {
             ("New", 60),
         ]);
         // New is the only artist lately; Old is the most played of all.
-        assert_eq!(seed_artists(&log, None, &[]), ["New", "Old"]);
+        assert_eq!(seed_artists(&log, None, &[], any), ["New", "Old"]);
     }
 
     #[test]
@@ -628,7 +641,7 @@ mod tests {
         let counted = baseline(0, &[("B", 50), ("Z", 40), ("Y", 30), ("X", 20)]);
         // Lately: C, B, A (one play each, the latest first). B is already there, so Z and Y are the all-time two.
         assert_eq!(
-            seed_artists(&log, Some(&counted), &[]),
+            seed_artists(&log, Some(&counted), &[], any),
             ["C", "B", "A", "Z", "Y"]
         );
     }
@@ -646,7 +659,7 @@ mod tests {
         // The baseline was taken on day 50: the three early plays of Z are in its count of Z (1), not on top of it.
         let counted = baseline(50, &[("Z", 1), ("Q", 2)]);
         assert_eq!(
-            seed_artists(&log, Some(&counted), &[]),
+            seed_artists(&log, Some(&counted), &[], any),
             ["C", "B", "A", "Q", "Z"],
             "Q (2) is ahead of Z (1), not of Z (4)"
         );
@@ -658,7 +671,7 @@ mod tests {
         plays.extend([("A", 100), ("B", 101), ("C", 102)]);
         let log = days(&plays);
         assert_eq!(
-            seed_artists(&log, None, &[]),
+            seed_artists(&log, None, &[], any),
             ["C", "B", "A", "Gone", "Gone2"]
         );
     }
@@ -668,19 +681,47 @@ mod tests {
         let log = days(&[("A", 100)]);
         let albums = names(&["a", "B", "C", "D"]);
         // "a" is A again, spelled differently.
-        assert_eq!(seed_artists(&log, None, &albums), ["A", "B", "C"]);
-        assert_eq!(seed_artists(&[], None, &albums), ["a", "B", "C"]);
+        assert_eq!(seed_artists(&log, None, &albums, any), ["A", "B", "C"]);
+        assert_eq!(seed_artists(&[], None, &albums, any), ["a", "B", "C"]);
     }
 
     #[test]
     fn spellings_of_one_artist_count_as_one_and_are_named_as_last_spelled() {
         let log = days(&[("Sigur Rós", 100), ("sigur ros", 101), ("B", 102)]);
-        assert_eq!(seed_artists(&log, None, &[])[..2], ["sigur ros", "B"]);
+        assert_eq!(seed_artists(&log, None, &[], any)[..2], ["sigur ros", "B"]);
     }
 
     #[test]
     fn no_plays_and_nothing_listed_means_no_seeds() {
-        assert!(seed_artists(&[], None, &[]).is_empty());
+        assert!(seed_artists(&[], None, &[], any).is_empty());
+    }
+
+    #[test]
+    fn artists_the_library_does_not_hold_give_their_places_to_the_next_ones() {
+        // Elsewhere and Gone are heard most, lately and of all, but the server has no song of theirs.
+        let log = days(&[
+            ("Gone", 1),
+            ("Gone", 2),
+            ("Gone", 3),
+            ("Old", 4),
+            ("Elsewhere", 100),
+            ("Elsewhere", 101),
+            ("Elsewhere", 102),
+            ("A", 103),
+            ("B", 104),
+            ("C", 105),
+        ]);
+        let held = |name: &str| !["elsewhere", "gone"].contains(&fold(name).as_str());
+        assert_eq!(
+            seed_artists(&log, None, &names(&["Elsewhere", "D"]), held),
+            ["C", "B", "A", "Old"]
+        );
+        // With fewer than three held artists lately, a held artist of the recent albums fills the place, not the other.
+        let log = days(&[("Elsewhere", 100), ("A", 101)]);
+        assert_eq!(
+            seed_artists(&log, None, &names(&["Elsewhere", "D"]), held),
+            ["A", "D"]
+        );
     }
 
     #[test]
@@ -709,6 +750,6 @@ mod tests {
             at: 1,
             ..Play::default()
         }];
-        assert_eq!(seed_artists(&log, None, &[]), ["Lead"]);
+        assert_eq!(seed_artists(&log, None, &[], any), ["Lead"]);
     }
 }

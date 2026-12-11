@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::enrich::Enrichment;
 use crate::identity::Decisions;
-use crate::mix::{pick, song_key, Basis, Candidate, Chosen, Tuning, MIN_MIX_SONGS};
+use crate::mix::{
+    newness, pick, song_key, spread, Basis, Candidate, Chosen, Tuning, MIN_MIX_SONGS,
+};
 use crate::normalize::{fold, work_title};
 use crate::taste::Song;
 
@@ -251,6 +253,8 @@ pub struct Context<'a> {
     pub enrichment: &'a Enrichment,
     /// The current year.
     pub year: u16,
+    /// The day the mixes are for, in days since the epoch (see `mix::day_number`): the songs added lately are lifted.
+    pub day: i64,
 }
 
 /// A mood's mix: the songs that fit it, best first, as [`Chosen`] with the fit in `tags`.
@@ -269,6 +273,7 @@ pub fn mood_mixes(
         decisions,
         enrichment,
         year,
+        day,
     } = *context;
     if size == 0 || library.is_empty() {
         return vec![];
@@ -300,6 +305,9 @@ pub fn mood_mixes(
     };
     let cap = ((size as f64 * tuning.max_artist_share).ceil() as usize).max(1);
     let popularity = Popularity::new(library, enrichment);
+    // A song added lately is lifted among the songs that fit, as in the mixes of artists: without it the songs of the
+    // artists played most would always lead, and what was added since would stay below them.
+    let new = newness(library, day, tuning);
 
     let mut mixes = vec![];
     for m in moods {
@@ -308,11 +316,12 @@ pub fn mood_mixes(
         let first_year = m.years_back.map(|n| year.saturating_sub(n - 1));
         let mut seen = std::collections::BTreeSet::new();
         let mut candidates = vec![];
-        for (((song, a), tags), played) in library
+        for ((((song, a), tags), played), &new) in library
             .iter()
             .zip(&artists)
             .zip(&basis.tags)
             .zip(&popularity.place)
+            .zip(&new)
         {
             if !seen.insert(song.id.as_str()) {
                 continue;
@@ -352,17 +361,19 @@ pub fn mood_mixes(
                     tags: fit,
                     together: 0.0,
                     close: 0.0,
+                    new,
                 },
                 artist: *a,
                 song: song_key(song),
-                score: fit
+                score: (fit
                     + FAMILIARITY_WEIGHT * familiarity(*a)
-                    + m.min_popularity.and(*played).unwrap_or(0.0),
+                    + m.min_popularity.and(*played).unwrap_or(0.0))
+                    * (1.0 + new),
             });
         }
         let (list, _) = pick(candidates, size, cap);
         if list.len() >= MIN_MIX_SONGS.min(size) {
-            mixes.push((m.name.trim().to_string(), list));
+            mixes.push((m.name.trim().to_string(), spread(&list)));
         }
     }
     mixes
@@ -392,6 +403,7 @@ mod tests {
             decisions,
             enrichment,
             year: 2026,
+            day: 20_788,
         }
     }
 
@@ -506,6 +518,7 @@ mod tests {
                 decisions: &decisions,
                 enrichment: &enrichment,
                 year: 2026,
+                day: 20_788,
             },
             50,
             &Tuning::default(),
@@ -560,6 +573,36 @@ mod tests {
         );
         let (_, classical) = mixes.iter().find(|(n, _)| n == "Classical").unwrap();
         assert_eq!(classical[0].id, "c17");
+    }
+
+    #[test]
+    fn a_song_added_lately_gets_in_ahead_of_the_artists_played_most_and_is_not_put_first() {
+        let mut library = many("c", &["Classical"], None, 30);
+        for song in &mut library {
+            song.created = Some("2025-01-01T00:00:00Z".into());
+        }
+        // Added yesterday, by an artist never played; every other artist was played a little, c 17 most.
+        library[3].created = Some("2026-11-30T00:00:00Z".into());
+        let mut heard: BTreeMap<String, usize> = (0..30).map(|i| (format!("c {i}"), 1)).collect();
+        heard.insert("c 3".into(), 0);
+        heard.insert("c 17".into(), 50);
+        let classical = |tuning: &Tuning| {
+            let mixes = mood_mixes(&library, &defaults(), &context(&heard), 10, tuning);
+            let (_, list) = mixes.into_iter().find(|(n, _)| n == "Classical").unwrap();
+            list.into_iter().map(|c| c.id).collect::<Vec<String>>()
+        };
+        let off = Tuning {
+            new_boost: 0.0,
+            ..Tuning::default()
+        };
+        assert!(!classical(&off).contains(&"c03".to_string()));
+        let lifted = classical(&Tuning::default());
+        assert_eq!(
+            lifted.iter().position(|id| id == "c03"),
+            Some(5),
+            "{lifted:?}"
+        );
+        assert_eq!(lifted[0], "c17");
     }
 
     #[test]
