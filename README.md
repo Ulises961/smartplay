@@ -1,6 +1,7 @@
 # smartplay
 
 [![ci](https://github.com/Ulises961/smartplay/actions/workflows/ci.yml/badge.svg)](https://github.com/Ulises961/smartplay/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/Ulises961/smartplay/graph/badge.svg)](https://codecov.io/gh/Ulises961/smartplay)
 
 Smart playlists for every user of your [Navidrome](https://www.navidrome.org) server, from what they star and play, made on
 your own machine. A Navidrome plugin and a small engine that runs beside it.
