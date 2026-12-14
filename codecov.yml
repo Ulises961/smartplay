@@ -1,0 +1,9 @@
+# Coverage is reported on pull requests and does not block them.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true

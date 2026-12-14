@@ -32,12 +32,10 @@ pre-commit:
         fi
     rust-fmt:
       glob: "*.rs"
-      # rustfmt on the staged files, not `cargo fmt`: cargo also formats path dependencies, and .deps/pdk
-      # (Navidrome's SDK) is not ours.
       run: PATH="$HOME/.cargo/bin:$PATH" rustfmt --edition 2021 --check {staged_files}
     rust-clippy:
       glob: "{*.rs,Cargo.toml,Cargo.lock}"
-      # The plugin is excluded here: it needs .deps/ (scripts/fetch-deps.sh) and the wasm target.
+      # The plugin is excluded here: it builds only for the wasm target.
       run: PATH="$HOME/.cargo/bin:$PATH" cargo clippy --workspace --exclude smartplay-plugin --all-targets -- -D warnings
     rust-test:
       glob: "{*.rs,Cargo.toml,Cargo.lock}"
@@ -55,8 +53,6 @@ pre-push:
 # with `lefthook run local-verify`.
 local-verify:
   commands:
-    fetch-deps:
-      run: test -d .deps/pdk || ./scripts/fetch-deps.sh
     version:
       run: ./scripts/check-version.sh
     fmt:

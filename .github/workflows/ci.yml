@@ -13,13 +13,36 @@ jobs:
         with:
           targets: wasm32-wasip1
           components: clippy, rustfmt
-      - run: ./scripts/fetch-deps.sh
       # The same checks as `lefthook run local-verify`, so what passes there passes here.
       - run: ./scripts/check-version.sh
       - run: rustfmt --edition 2021 --check $(git ls-files 'crates/**/*.rs')
       - run: cargo clippy --workspace --exclude smartplay-plugin --all-targets -- -D warnings
       - run: cargo test --workspace --exclude smartplay-plugin
       - run: cargo build -p smartplay-plugin --release --target wasm32-wasip1
+
+  # Line coverage of the core and the engine, sent to Codecov. The plugin is left out: it builds only for wasm, where no
+  # test runs.
+  coverage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # Codecov takes GitHub's identity token for this run, so no upload token is stored
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - run: cargo llvm-cov --locked --workspace --exclude smartplay-plugin --lcov --output-path lcov.info
+      # An upload that fails does not fail the run: Codecov being down is no reason to hold a pull request.
+      - uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          files: lcov.info
+          disable_search: true
+          fail_ci_if_error: false
 
   # The image is built on every change, not only when it is released, so a broken Dockerfile shows up in the pull request.
   image:

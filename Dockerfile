@@ -8,10 +8,7 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
-# The workspace also holds the plugin crate, which depends on Navidrome's plugin SDK by path: cargo needs it in place to
-# read the workspace, even though only the engine is built here.
-RUN ./scripts/fetch-deps.sh \
- && cargo build --release --locked -p smartplay-engine
+RUN cargo build --release --locked -p smartplay-engine
 
 FROM debian:bookworm-slim
 LABEL org.opencontainers.image.source="https://github.com/Ulises961/smartplay" \

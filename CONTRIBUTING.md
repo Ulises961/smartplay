@@ -5,7 +5,6 @@ Thanks for helping. Contributions are accepted under the project's licence, GPL-
 ## Set up
 
 ```bash
-./scripts/fetch-deps.sh     # Navidrome's plugin SDK into .deps/, once per clone
 lefthook install            # enables the commit checks below (https://lefthook.dev)
 ```
 
@@ -15,8 +14,7 @@ lefthook install            # enables the commit checks below (https://lefthook.
 lefthook run local-verify   # format, clippy, tests and the WASM plugin build: what CI runs
 ```
 
-Format with `rustfmt --edition 2021 $(git ls-files 'crates/**/*.rs')`, not `cargo fmt`: cargo also formats path
-dependencies, and `.deps/` is not ours. The plugin builds only for `wasm32-wasip1`, so plain `cargo test` skips it
+Format with `rustfmt --edition 2021 $(git ls-files 'crates/**/*.rs')`. The plugin builds only for `wasm32-wasip1`, so plain `cargo test` skips it
 (`cargo test --workspace --exclude smartplay-plugin`).
 
 ## Commits

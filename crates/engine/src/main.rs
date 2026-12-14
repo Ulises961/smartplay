@@ -1293,6 +1293,8 @@ mod tests {
         (0..n)
             .map(|i| taste::Song {
                 genres: vec![genre.into()],
+                // An album of its own per genre: on a shared one, `cello artist 0` and `rock artist 0` are one artist.
+                album: format!("{prefix} album"),
                 ..song(&format!("{prefix}{i:02}"), &format!("{prefix} artist {i}"))
             })
             .collect()
