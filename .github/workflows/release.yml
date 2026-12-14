@@ -19,7 +19,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-wasip1
-      - run: ./scripts/fetch-deps.sh
       - name: The tag is the version of the crates and of the plugin
         run: ./scripts/check-version.sh "$GITHUB_REF_NAME"
       - name: Test

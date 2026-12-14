@@ -13,7 +13,6 @@ jobs:
         with:
           targets: wasm32-wasip1
           components: clippy, rustfmt
-      - run: ./scripts/fetch-deps.sh
       # The same checks as `lefthook run local-verify`, so what passes there passes here.
       - run: ./scripts/check-version.sh
       - run: rustfmt --edition 2021 --check $(git ls-files 'crates/**/*.rs')
