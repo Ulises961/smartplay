@@ -11,6 +11,6 @@ crate-type = ["cdylib"]
 [dependencies]
 smartplay-core = { path = "../core" }
 # Navidrome's plugin SDK (GPL-3.0; not on crates.io). The tag is the Navidrome release it comes from.
-nd-pdk = { git = "https://github.com/navidrome/navidrome", tag = "v0.64.2" }
+nd-pdk = { git = "https://github.com/navidrome/navidrome", tag = "v0.65.0" }
 extism-pdk = "1.2"
 serde_json = "1"
