@@ -50,3 +50,38 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t smartplay-engine .
+      # A build does not show that the engine can speak TLS. Last.fm refusing a key that is not one does.
+      - name: The engine makes a real HTTPS request
+        run: |
+          answer="$(docker run --rm -e SMARTPLAY_LASTFM_KEY=00000000000000000000000000000000 smartplay-engine \
+            import-lastfm default nobody --lastfm-user rj --pages 1 --data /state 2>&1)"
+          echo "$answer"
+          grep -q "Invalid API key" <<< "$answer"
+
+  # The plugin, built and put in a real Navidrome: see scripts/check-plugin.sh.
+  navidrome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The release the README names, and the one the SDK is taken from, whatever Cargo.toml says it is by now.
+        navidrome: ["0.64.2", "sdk"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - name: Package the plugin
+        run: |
+          cargo build --locked -p smartplay-plugin --release --target wasm32-wasip1
+          cp target/wasm32-wasip1/release/smartplay_plugin.wasm plugin.wasm
+          zip -j smartplay.ndp crates/plugin/manifest.json plugin.wasm
+      - run: docker build -t smartplay-engine .
+      - name: Navidrome loads it, and it does its work
+        run: |
+          version="${{ matrix.navidrome }}"
+          if [ "$version" = sdk ]; then
+            version="$(sed -n 's/^nd-pdk = .*tag = "v\([^"]*\)".*/\1/p' crates/plugin/Cargo.toml)"
+          fi
+          ./scripts/check-plugin.sh "$version" smartplay-engine smartplay.ndp

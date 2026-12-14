@@ -14,6 +14,9 @@ lefthook install            # enables the commit checks below (https://lefthook.
 lefthook run local-verify   # format, clippy, tests and the WASM plugin build: what CI runs
 ```
 
+CI also puts the built plugin in a real Navidrome beside the engine (`scripts/check-plugin.sh`, needs Docker), which a build
+cannot stand in for.
+
 Format with `rustfmt --edition 2021 $(git ls-files 'crates/**/*.rs')`. The plugin builds only for `wasm32-wasip1`, so plain `cargo test` skips it
 (`cargo test --workspace --exclude smartplay-plugin`).
 
