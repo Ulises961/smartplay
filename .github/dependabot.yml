@@ -1,0 +1,31 @@
+# Weekly version updates. Minor and patch updates arrive together in one pull request per ecosystem; a major one
+# gets its own.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # `chore(deps): ...`, the form the commit hook asks of the rest of the history.
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      cargo:
+        patterns: ["*"]
+        # A new tag of Navidrome's SDK is a new Navidrome release: it gets its own pull request, to be tried against that
+        # server before the version the README names is moved.
+        exclude-patterns: ["nd-pdk"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
